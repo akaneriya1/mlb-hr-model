@@ -102,29 +102,49 @@ def test_asof_audit_brute_force(slate, batter_ev):
 
 
 def test_doubleheader_audit(slate, batter_ev):
+    """True doubleheaders: both games scheduled on the same UTC calendar
+    day. (Pairs sharing only an official_date can be postponed/suspended
+    makeups scheduled weeks apart — those are covered by the event
+    re-stamping in player_day.adjust_event_ts, not by this audit.)"""
     s = slate.copy()
-    s["date"] = pd.to_datetime(s["official_date"])
-    dh = s.groupby(["batter", "date"]).filter(lambda g: len(g) == 2)
+    s["utc_day"] = pd.to_datetime(s["ts"], utc=True).dt.normalize()
+    dh = s.groupby(["batter", "utc_day"]).filter(lambda g: len(g) == 2)
     if dh.empty:
         pytest.skip("no doubleheaders in built slate yet")
+    checked_pairs = 0
     checked_diff = 0
-    for (batter, _), grp in dh.groupby(["batter", "date"]):
+    for (batter, _), grp in dh.groupby(["batter", "utc_day"]):
         grp = grp.sort_values("ts")
         g1, g2 = grp.iloc[0], grp.iloc[1]
         if g1["ts"] == g2["ts"]:
-            continue  # bad data; skip
+            continue  # identical scheduled times; ordering undefined
         ev = batter_ev[(batter_ev["batter"] == batter)]
         g1_pas = ev[ev["game_pk"] == g1["game_pk"]]
-        # game 2 career_pa = game 1 career_pa + game 1 PAs
-        assert g2["b_career_pa"] == g1["b_career_pa"] + len(g1_pas)
+        # Exact invariant, computed by an independent boolean-mask pass:
+        # career(g2) - career(g1) must equal the batter's events with
+        # g1.ts <= ts < g2.ts. This window contains ALL of game 1's PAs
+        # (stamped at game 1's first pitch) plus any legitimate
+        # appearance in another game in between (e.g., a pinch-hit in a
+        # split-DH opener the batter did not start — no slate row).
+        window = ev[(ev["ts"] >= g1["ts"]) & (ev["ts"] < g2["ts"])]
+        assert g2["b_career_pa"] - g1["b_career_pa"] == len(window), (
+            f"batter {batter} games {g1['game_pk']}->{g2['game_pk']}: "
+            f"career delta {g2['b_career_pa'] - g1['b_career_pa']} != "
+            f"{len(window)} events in window")
+        # game 1's PAs are all stamped at its first pitch: included in
+        # game 2's window, excluded from game 1's own features
+        assert (g1_pas["ts"] == g1["ts"]).all()
+        assert g2["b_career_pa"] - g1["b_career_pa"] >= len(g1_pas)
+        checked_pairs += 1
         if g1_pas["is_bbe"].sum() > 0:
             # any BBE in game 1 must move game 2's BBE-window features
             if not np.isclose(g1["b_xhr_per_bbe_30"], g2["b_xhr_per_bbe_30"]):
                 checked_diff += 1
-        if checked_diff >= 5:
-            break
-    # at least some doubleheaders must show game1->game2 feature movement
-    assert checked_diff > 0 or len(dh) < 4
+    print(f"\ndoubleheader audit: {checked_pairs} same-day pairs checked, "
+          f"{checked_diff} showed game1->game2 BBE-feature movement")
+    assert checked_pairs >= 100, "too few doubleheader pairs — audit is vacuous"
+    assert checked_diff >= max(5, checked_pairs // 20), (
+        "game 1 batted balls almost never move game 2 features")
 
 
 def _small_lgbm(X, y, Xte):

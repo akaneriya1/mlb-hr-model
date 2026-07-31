@@ -240,10 +240,23 @@ def zone_fit_features(queries: pd.DataFrame) -> pd.DataFrame:
 # Batter per-class stats (for arsenal fit)
 # ---------------------------------------------------------------------------
 def batter_class_events(force: bool = False) -> pd.DataFrame:
-    """Per (batter, game, class3): swings, whiffs, BBE xwoba/xhr sums."""
+    """Per (batter, game, class3): swings, whiffs, BBE xwoba/xhr sums.
+
+    Two-level cache like pitcher_game_events: the raw-pitch aggregation
+    (``_raw``) is kept separate from the ts-merged artifact so timestamp
+    fixes never force the multi-hour scan.
+    """
     path = ZONE_DIR / "batter_class_games.parquet"
+    raw_path = ZONE_DIR / "batter_class_games_raw.parquet"
     if path.exists() and not force:
         return pd.read_parquet(path)
+    if raw_path.exists():
+        return _finish_class_events(pd.read_parquet(raw_path), path)
+    if path.exists():
+        old = pd.read_parquet(path)
+        raw = old.drop(columns=[c for c in ("ts", "season") if c in old.columns])
+        raw.to_parquet(raw_path, index=False)
+        return _finish_class_events(raw, path)
     con = duckdb.connect()
     swings = ", ".join(repr(d) for d in SWING_DESCRIPTIONS)
     cls_case = "CASE " + " ".join(
@@ -277,9 +290,24 @@ def batter_class_events(force: bool = False) -> pd.DataFrame:
         WHERE p.game_type IN ('R','F','D','L','W') AND ({cls_case}) IS NOT NULL
         GROUP BY 1, 2, 3
     """).df()
-    from hrmodel.build.player_day import game_index
+    ZONE_DIR.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(raw_path, index=False)
+    return _finish_class_events(df, path)
 
+
+def _finish_class_events(df: pd.DataFrame, path: Path) -> pd.DataFrame:
+    from hrmodel.build.player_day import (
+        adjust_event_ts,
+        game_actual_max_date,
+        game_index,
+    )
+
+    df = df.drop(columns=[c for c in ("ts", "season") if c in df.columns])
     df = df.merge(game_index()[["game_pk", "ts", "season"]], on="game_pk", how="inner")
+    # leak fix for suspended/postponed games (per-game max actual date)
+    df = df.merge(game_actual_max_date(), on="game_pk", how="left")
+    df = adjust_event_ts(df, df["actual_date"].fillna(df["ts"].dt.date))
+    df = df.drop(columns=["actual_date", "game_date"], errors="ignore")
     ZONE_DIR.mkdir(parents=True, exist_ok=True)
     df.to_parquet(path, index=False)
     return df

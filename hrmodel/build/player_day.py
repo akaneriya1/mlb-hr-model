@@ -203,13 +203,43 @@ _ATOM_COLS = [
 ]
 
 
+def adjust_event_ts(df: pd.DataFrame, actual_date: pd.Series) -> pd.DataFrame:
+    """Re-stamp events whose ACTUAL play date is after the scheduled UTC
+    day (suspended/postponed games keep their original gameDate in the
+    schedule API). Such events get ts = actual_date + 36h (next-day noon
+    UTC): conservative — visible only from the following day — closing
+    the leak where a makeup game's PAs, stamped at the original date,
+    entered windows of games played in between.
+    """
+    actual = pd.to_datetime(actual_date).dt.tz_localize("UTC")
+    late = actual > df["ts"].dt.normalize()
+    if late.any():
+        df = df.copy()
+        df.loc[late, "ts"] = actual[late] + pd.Timedelta(hours=36)
+        log.info("adjust_event_ts: re-stamped %d events from %d "
+                 "suspended/postponed games", int(late.sum()),
+                 df.loc[late, "game_pk"].nunique())
+    return df
+
+
+def game_actual_max_date() -> pd.DataFrame:
+    """game_pk -> max actual statcast play date, from the PA tables."""
+    paths = [str(pa_path(s)) for s in _seasons_with_pa()]
+    con = duckdb.connect()
+    return con.execute(
+        f"SELECT game_pk, MAX(game_date) AS actual_date "
+        f"FROM read_parquet({paths}) GROUP BY 1"
+    ).df()
+
+
 def batter_events(force: bool = False) -> pd.DataFrame:
-    """Cached per-PA batter event stream with atoms."""
+    """Cached per-PA batter event stream with atoms (ts leak-adjusted)."""
     path = EVENTS_DIR / "batter_events.parquet"
     if path.exists() and not force:
         return pd.read_parquet(path)
     pa = load_pa_with_xhr()
     df = _add_atoms(pa)
+    df = adjust_event_ts(df, df["game_date"])
     keep = ["batter", "pitcher", "game_pk", "at_bat_number", "ts", "season",
             "stand", "p_throws", "home_flag"] + _ATOM_COLS
     df = df[keep].rename(columns={"at_bat_number": "seq"})
@@ -319,10 +349,27 @@ def pitcher_features(queries: pd.DataFrame, events: pd.DataFrame | None = None,
 # Pitcher game-level stream (velo, rest, expected BF, arsenal usage)
 # ---------------------------------------------------------------------------
 def pitcher_game_events(force: bool = False) -> pd.DataFrame:
-    """Per (pitcher, game): pitch counts by class, FF velo, BF, is_start."""
+    """Per (pitcher, game): pitch counts by class, FF velo, BF, is_start.
+
+    Two-level cache: the expensive raw-pitch aggregation is cached
+    separately (``_raw``) from the final artifact, so schedule/timestamp
+    changes only re-run the cheap merge step, not the multi-hour scan.
+    ``force`` rebuilds the merge; delete the raw file to force a re-scan.
+    """
     path = EVENTS_DIR / "pitcher_games.parquet"
+    raw_path = EVENTS_DIR / "pitcher_games_raw.parquet"
     if path.exists() and not force:
         return pd.read_parquet(path)
+    if raw_path.exists():
+        df = pd.read_parquet(raw_path)
+        return _finish_pitcher_games(df, path)
+    if path.exists():
+        # migrate: derive the raw layer from a previously built artifact
+        old = pd.read_parquet(path)
+        raw = old.drop(columns=[c for c in ("is_start", "bf", "ts", "season",
+                                            "one_g") if c in old.columns])
+        raw.to_parquet(raw_path, index=False)
+        return _finish_pitcher_games(raw, path)
     con = duckdb.connect()
     class_sql = ", ".join(
         f"SUM(CASE WHEN pitch_type IN ({', '.join(repr(t) for t in types)}) "
@@ -346,6 +393,13 @@ def pitcher_game_events(force: bool = False) -> pd.DataFrame:
         GROUP BY pitcher, game_pk
         """
     ).df()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(raw_path, index=False)
+    return _finish_pitcher_games(df, path)
+
+
+def _finish_pitcher_games(df: pd.DataFrame, path: Path) -> pd.DataFrame:
+    """Cheap merge layer: boxscore BF/starter flags + game ts + leak fix."""
     apps = pd.concat(
         [pd.read_parquet(p) for p in
          sorted(config.SCHEDULE_DIR.glob("season=*/pitcher_appearances.parquet"))],
@@ -360,6 +414,10 @@ def pitcher_game_events(force: bool = False) -> pd.DataFrame:
     df = df.merge(games, on="game_pk", how="inner")
     df["one_g"] = 1.0
     df = df.drop(columns=["pitcher_id", "is_starter", "batters_faced"])
+    # leak fix for suspended/postponed games (per-game max actual date)
+    df = df.merge(game_actual_max_date(), on="game_pk", how="left")
+    df = adjust_event_ts(df, df["actual_date"].fillna(df["ts"].dt.date))
+    df = df.drop(columns=["actual_date"])
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(path, index=False)
     return df

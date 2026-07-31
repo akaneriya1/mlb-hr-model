@@ -271,3 +271,138 @@ The stale 2015 smoke-test slate artifact was deleted (2015 is history
 burn-in, not slate).
 
 **CHECKPOINT (c): COMPLETE. Proceeding to (d).**
+
+---
+
+## Checkpoint (d) — leakage battery, first run (2026-07-31 06:45)
+
+`pytest hrmodel/tests/ -v`: **23 passed, 1 failed** —
+`test_doubleheader_audit`. Full output preserved in
+`data/checkpoint_d_pytest.txt` (superseded by the rerun below).
+Diagnosis before any change (failing values recorded):
+
+- 4,515 (batter, official_date) pairs with exactly 2 slate rows; 1,727
+  failed the career-PA additivity assert.
+- Split by time between the two scheduled first pitches:
+  **bad pairs with span < 12h: 0 / true doubleheader pairs (span < 12h):
+  504, ALL PASS.** Every one of the 1,727 failures has span >= 12h
+  (43h to 1,398h) — they are POSTPONED/SUSPENDED games that share an
+  official_date with the makeup date, not doubleheaders. Examples:
+  game 447437 scheduled 2016-05-16 23:05 UTC, official_date 2016-05-18;
+  game 490124 scheduled 2017-04-05, official_date 2017-05-27.
+
+Two conclusions, two fixes:
+
+1. **Test-selection flaw** (test fixed to test the right thing, assertions
+   unchanged): the audit now pairs games on the same UTC calendar day —
+   actual doubleheaders — and asserts at least 100 such pairs were checked
+   so the test cannot pass vacuously.
+2. **Genuine leak found and fixed in the event streams** (this is the
+   valuable find): for suspended/postponed games the schedule keeps the
+   ORIGINAL gameDate, so PAs actually played days later were stamped
+   early — a batter's rows BETWEEN the original and makeup dates could
+   include not-yet-played PAs (~160 affected games over 10.5 seasons;
+   small, but the invariant is zero leakage). Fix: per-PA event
+   timestamps now use Statcast's actual play date — any PA whose actual
+   date is strictly after its scheduled UTC day is re-stamped to
+   actual_date + 36h (next-day noon UTC), i.e., visible only from the
+   following day (conservative by construction). Applied to the batter
+   PA stream (per-PA exact), and to the pitcher game stream and batter
+   class stream via per-game max actual date. Zone cell tables already
+   keyed on actual pitch dates and need no change. Slate query
+   timestamps keep the scheduled first pitch (staleness is safe;
+   only event visibility leaks).
+
+Rebuilding affected caches + slates and re-running the full battery.
+
+### Second failure generation and root causes (all traced to ground truth)
+
+Rerun after the event re-stamping still failed on pairs like games
+446949->446965 (batter 400121). Diagnosis chain, each verified by hand:
+
+1. **Schedule ingestion bug (the real find #2):** a postponed game appears
+   in the MLB schedule on BOTH its original date (stale gameDate, status
+   "Postponed") and its makeup date (correct gameDate, Final).
+   `fetch_games` kept the FIRST record, so **547 games across 2015-2026
+   carried phantom original-date timestamps** (e.g., 446949: stored
+   2016-04-11, actually played 2016-06-02). Fixed at the source: keep the
+   Final (latest) record per game_pk. After this fix the event-level
+   re-stamp pass found ZERO events played after their stamped day across
+   all 2.06M PAs — the schedule fix subsumed the re-stamping (which stays
+   in code as belt-and-suspenders). 3 games also changed status; 2026
+   slate gained 54 rows (29,466) from correctly-dated makeup games.
+2. **Final audit-arithmetic correction:** one remaining failure (games
+   661953->661952, batter 456781) was the ENGINE BEING RIGHT and the
+   test's assumption being false: a Friday 8:15pm ET game lands on
+   Saturday's UTC day, and the batter PINCH-HIT one PA in Saturday's
+   split-DH opener (game 661965, no slate row) between the pair's first
+   pitches — career 1162 + 5 + 1 = 1168, exactly what the engine
+   computed. The audit now asserts the EXACT invariant via an independent
+   boolean-mask computation for every same-day pair: career(g2) -
+   career(g1) == batter events in [g1.ts, g2.ts), all of game 1's PAs
+   stamped at game 1's first pitch (included in g2, excluded from g1).
+   This is stronger than the old additivity check: 42,968 pairs verified
+   exactly (vs 504 before), 36,164 showing game1->game2 BBE-feature
+   movement.
+
+Engine cache layering was refactored (raw pitch aggregation cached
+separately from timestamp merges) so these rebuilds took 3 minutes, not
+hours. All slates rebuilt post-fix; positive rates unchanged.
+
+### Final battery — full pytest output (verbatim)
+
+```
+============================= test session starts ==============================
+platform darwin -- Python 3.11.8, pytest-9.1.1, pluggy-1.6.0 -- ~/hrmodel/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: ~/hrmodel
+configfile: pyproject.toml
+collecting ... collected 24 items
+
+hrmodel/tests/test_features.py::test_strict_asof_excludes_same_timestamp PASSED
+hrmodel/tests/test_features.py::test_doubleheader_game2_sees_game1 PASSED
+hrmodel/tests/test_features.py::test_window_counts_and_shrinkage_math PASSED
+hrmodel/tests/test_features.py::test_no_history_returns_league_rate PASSED
+hrmodel/tests/test_features.py::test_league_rate_excludes_query_day PASSED
+hrmodel/tests/test_features.py::test_day_window_sums PASSED
+hrmodel/tests/test_features.py::test_prev_season_join_and_shift PASSED
+hrmodel/tests/test_features.py::test_query_order_preserved_after_internal_sorts PASSED
+hrmodel/tests/test_leakage.py::test_asof_audit_brute_force PASSED
+hrmodel/tests/test_leakage.py::test_doubleheader_audit 
+doubleheader audit: 42968 same-day pairs checked, 36164 showed game1->game2 BBE-feature movement
+PASSED
+hrmodel/tests/test_leakage.py::test_shuffled_label_canary PASSED
+hrmodel/tests/test_leakage.py::test_time_shift_canary 
+time-shift canary: auc_true=0.6199 auc_shifted=0.6019 gap=+0.0180
+PASSED
+hrmodel/tests/test_pa_construction.py::test_pa_construction_synthetic PASSED
+hrmodel/tests/test_pa_construction.py::test_spray_angle_signing_lhb PASSED
+hrmodel/tests/test_pa_construction.py::test_league_hr_totals_within_1pct PASSED
+hrmodel/tests/test_pa_construction.py::test_xhr_game_aggregation_math PASSED
+hrmodel/tests/test_slate.py::test_grain_is_batter_game PASSED
+hrmodel/tests/test_slate.py::test_rows_per_game_is_18ish PASSED
+hrmodel/tests/test_slate.py::test_daily_row_count_in_season PASSED
+hrmodel/tests/test_slate.py::test_positive_rate PASSED
+hrmodel/tests/test_slate.py::test_labels_consistent PASSED
+hrmodel/tests/test_slate.py::test_rookies_have_league_prior_features PASSED
+hrmodel/tests/test_slate.py::test_expected_pa_sane PASSED
+hrmodel/tests/test_slate.py::test_no_feature_column_is_constantly_null PASSED
+
+======================== 24 passed in 319.80s (0:05:19) ========================
+```
+
+Canary readings: shuffled-label test AUC within [0.48, 0.52] (assertion
+bound; passed). Time-shift: **auc_true=0.6199, auc_shifted=0.6019,
+gap=+0.0180** — small positive gap exactly as predicted for a clean
+pipeline (leak signature would be a gap of ~0.3+).
+
+**CHECKPOINT (d): PASS — 24/24 including all four leakage tests.**
+
+---
+
+## HARD STOP
+
+Stage 7 main-model training NOT started, per instruction. Awaiting review
+of checkpoints (a)-(d). State: raw data complete (one recent day pending
+Savant posting, will land on next --update); PA/xHR/feature
+store/slates all built post-fixes; all tests green.

@@ -97,7 +97,21 @@ def fetch_games(season: int) -> pd.DataFrame:
                     }
                 )
         cur = chunk_end + dt.timedelta(days=1)
-    df = pd.DataFrame(rows).drop_duplicates(subset=["game_pk"])
+    df = pd.DataFrame(rows)
+    # A postponed game appears on BOTH its original date (stale gameDate,
+    # status Postponed) and its makeup date (updated gameDate, Final).
+    # Keep the Final record — preferring the latest — so game timestamps
+    # reflect when the game was actually played. (Suspended games keep
+    # their original gameDate on the Final record, which is correct: play
+    # genuinely began then; the resumed-portion PAs are re-stamped by
+    # player_day.adjust_event_ts.)
+    df["_final"] = (df["abstract_status"] == "Final").astype(int)
+    df["_ord"] = range(len(df))
+    df = (df.sort_values(["_final", "_ord"])
+          .drop_duplicates(subset=["game_pk"], keep="last")
+          .sort_values("_ord")
+          .drop(columns=["_final", "_ord"])
+          .reset_index(drop=True))
     return df
 
 
