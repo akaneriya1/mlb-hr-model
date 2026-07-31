@@ -105,6 +105,12 @@ def fit_holdout_eval(bbe: pd.DataFrame) -> dict:
     tr = t[t["season"] <= config.TRAIN_END_SEASON]
     va = t[t["season"] == config.VAL_SEASON]
     te = t[t["season"].isin(config.TEST_SEASONS)]
+    if va.empty or te.empty:
+        # partial-data dry runs: no tuning, sensible defaults
+        log.warning("xhr: val/test seasons not built; skipping tune (dry run)")
+        return {"cfg": {"num_leaves": 63}, "val_auc": float("nan"),
+                "test_auc": float("nan"), "hi_bin_precision": float("nan"),
+                "best_iter": 300}
     dtr = lgb.Dataset(tr[FEATURES], label=tr["is_hr"].astype(int))
     dva = lgb.Dataset(va[FEATURES], label=va["is_hr"].astype(int))
 

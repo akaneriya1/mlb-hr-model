@@ -395,8 +395,10 @@ def pitcher_game_features(queries: pd.DataFrame) -> pd.DataFrame:
     m = pd.merge_asof(qq.sort_values("ts"), lookup.sort_values("ts"),
                       on="ts", by="ent", allow_exact_matches=False,
                       ).sort_values("_qorder")
-    days_rest = ((pd.to_datetime(q["ts"]).to_numpy() - m["prev_ts"].to_numpy())
-                 / np.timedelta64(1, "D"))
+    prev = pd.to_datetime(m["prev_ts"], utc=True, errors="coerce")
+    qts = pd.to_datetime(pd.Series(q["ts"].to_numpy()), utc=True)
+    days_rest = ((qts.to_numpy() - prev.to_numpy())
+                 / np.timedelta64(1, "D")).astype(float)
 
     out = pd.concat([f_bf, f_role, f_v3, f_v30, f_usage], axis=1)
     out.index = queries.index
