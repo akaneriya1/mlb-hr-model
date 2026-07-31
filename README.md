@@ -1,0 +1,134 @@
+# hrmodel — MLB daily home-run probability model
+
+Predicts, for every batter starting in an MLB game on a given date, the
+probability that he hits at least one home run in that game. Raw pitch-level
+ingestion → leakage-free as-of feature store → calibrated LightGBM →
+one-command daily inference.
+
+## Architecture
+
+```
+            INGEST (data/raw/, all resumable & idempotent)
+  statcast.py     daily Savant pitches -> statcast/season=Y/date=D.parquet
+  schedule.py     MLB StatsAPI games / probables / lineups / boxscores
+  weather.py      Open-Meteo hourly archive per (venue, season)
+  parks.py        static park table (venue, lat/lon, elevation, roof,
+                  CF azimuth, HR park factors by hand)
+            BUILD (data/interim/, data/features/)
+  pa.py           pitches -> one row per plate appearance (+ validation vs
+                  official HR totals, must match within 1%)
+  xhr.py          contact-quality xHR sub-model (EV/LA/spray only) ->
+                  per-BBE xhr, per (batter, game) game_xhr  [label engine]
+  asof.py         generic strictly-before-first-pitch window engine
+                  (cumsum + merge_asof; the leakage-critical primitive)
+  player_day.py   batter/pitcher rolling features, EB shrinkage, platoon
+                  splits, pitcher game-stream (velo, rest, usage)
+  zonefit.py      7x7 zone damage x location surfaces (monthly), arsenal fit
+  slate.py        one row per (starting batter, game_pk) with all blocks
+            MODEL (data/models/, data/reports/, predictions/)
+  train.py        LightGBM cross_entropy on y_blend, temporal splits,
+                  isotonic calibration, alpha tuning + ablation
+  evaluate.py     honest test metrics vs 4 baselines, calibration, top-K
+  predict.py      daily CLI: schedule + forecast weather + projected
+                  lineups -> ranked CSV
+```
+
+## Leakage philosophy
+
+The row grain is **(batter_id, game_pk)** — never (batter, date); a
+doubleheader is two rows whose features differ. Every feature must be
+computable strictly before the game's first pitch:
+
+- Event streams are stamped with the game's scheduled first-pitch UTC time;
+  feature queries use `merge_asof(allow_exact_matches=False)`, so a row can
+  never see its own game while game 1 of a doubleheader is visible to game 2.
+- All rates are as-of rolling windows over raw PA events with
+  empirical-Bayes shrinkage toward the *trailing-365-day* league mean —
+  never season-level leaderboard joins.
+- Zone/arsenal surfaces are refreshed monthly using data through the end of
+  the *previous* month.
+- Labels may see the game's outcome (that is what labels are); the blended
+  target `y = alpha*hr_binary + (1-alpha)*game_xhr` uses the park-neutral
+  xHR sub-model, and final probabilities are recalibrated against the pure
+  binary outcome on the validation year.
+- Temporal splits only: train ≤ 2022, val 2023, test 2024–2025.
+- Enforced by tests (`tests/test_leakage.py`): a 200-row brute-force as-of
+  audit, a doubleheader audit, a shuffled-label canary (test AUC must be
+  ~0.5), and a time-shift canary (current-game AUC must not materially beat
+  next-game AUC).
+
+## Full backfill from scratch
+
+```bash
+uv sync
+uv run python -m hrmodel ingest       # ~6-8h wall clock (2.5s/day politeness)
+uv run python -m hrmodel build        # PA ~2min, xHR ~10min, slate ~15min
+uv run pytest                          # includes anti-leakage battery
+uv run python -m hrmodel train        # ~1-2h (40-config search + alpha grid)
+uv run python -m hrmodel evaluate     # writes data/reports/test_report.md
+uv run python -m hrmodel train --final   # live model (after test freeze)
+uv run python -m hrmodel predict --date 2026-07-30 --refresh
+```
+
+All stages are resumable: re-running skips completed partitions. Statcast
+failures land in `data/raw/statcast/_failed_dates.json` and are retried.
+
+Daily inference with a warm feature store runs in well under 5 minutes:
+`python -m hrmodel.predict --date YYYY-MM-DD [--refresh]` writes
+`predictions/YYYY-MM-DD.csv` ranked by `p_hr` with per-row top-5 feature
+contributions and flags (`lineup_projected`, `starter_known`).
+
+## Feature dictionary (generated from code)
+
+Run `uv run python -m hrmodel.build.feature_dict` to regenerate
+`data/reports/feature_dictionary.md` from the stat definitions. Naming:
+
+| prefix | meaning |
+|---|---|
+| `b_{stat}_{W}` | batter stat over last W PA (or W BBE for contact stats), EB-shrunk; `_n` = raw denominator; `_prev` = previous season |
+| `bh_{stat}_{W}` | same, split vs the opposing starter's hand (doubled shrinkage) |
+| `p_{stat}_{W}` | starter stat over last W batters faced; `ph_` = split vs batter side |
+| `pg_*` | starter game-stream: `days_rest`, `expected_bf`, `is_starter_role`, `velo_l3`/`velo_30d`/`velo_decline`, `usage_{ff,si,ct,sl,cb,ch,sp}` |
+| `pen_{stat}_{W}` | opposing-team relief stats over last W relief BF (PA-weighted availability by construction); `pen_outs_3d` = relief workload |
+| `blended_{stat}` | `starter_pa_share`-weighted starter/pen mix |
+| `bcls_{fast,break,off}_*` | batter whiff/xwobacon/xhr per pitch class |
+| `arsenal_fit_*` | batter class stats ⨯ starter usage vector |
+| `zone_fit` | batter damage surface ⨯ starter location distribution |
+| context | `expected_pa`, `hr_pf_side`, `elevation_m`, `temp_c`, `wind_out_mps` (positive = out to CF), `wind_cross_mps`, `humidity_pct`, `pressure_hpa`, `roof_likely_closed`, `platoon_adv`, `lineup_slot`, `is_home`, `month`, `is_night` |
+
+Key stats: `barrel_rate`, `pulled_barrel_rate`, `hard_hit_rate`,
+`sweet_spot_rate`, `fb_rate`, `avg_launch_angle`, `avg_ev`, `ev_p90`
+(normal-approx rolling p90), `xwobacon`, `xhr_per_bbe` ("deserved power"
+from the xHR sub-model), `iso`, `hr_per_pa`, `bb_rate`, `k_rate`,
+`swing_rate`, `swstr_rate`, `avg_bat_speed`/`fast_swing_rate` (post-2023
+ASB, null-tolerant), pitcher `*_allowed` equivalents + `gb_rate`.
+
+## Documented deviations from the original spec
+
+- `wind_out` formula: Open-Meteo reports the direction wind comes FROM, so
+  the sign is negated relative to the spec's formula (positive = blowing
+  out, physically correct).
+- Weather cache is per (venue, season) rather than (venue, date) — one
+  archive call per venue-season, same resumability.
+- The bullpen block uses a team-relief event stream (last 200/600 relief
+  BF) instead of materializing per-game pen rosters — inherently
+  PA-weighted toward recently used relievers; `pen_outs_3d` covers load.
+- `ev_p90` is a normal approximation from rolling first/second moments
+  (exact rolling quantiles are not cumsum-able).
+- Official HR totals for validation are fetched from MLB StatsAPI team
+  season stats (cached) rather than hard-coded.
+- International/special-event venues are kept with neutral park factors and
+  `approx=True` flags.
+
+## Expected runtimes (M-series Mac)
+
+| step | time |
+|---|---|
+| statcast backfill 2015–present | ~6–8 h (network-bound, resumable) |
+| schedule + boxscores backfill | ~10 min |
+| weather backfill | ~3 min |
+| PA build (all seasons) | ~2 min |
+| xHR build + crossfit scoring | ~10 min |
+| slate build (all seasons) | ~15 min |
+| training (full search) | ~1–2 h; `--quick` ~15 min |
+| daily predict (warm store) | < 5 min |

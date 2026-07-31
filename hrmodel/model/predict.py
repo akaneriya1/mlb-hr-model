@@ -1,0 +1,365 @@
+"""Daily inference CLI.
+
+``python -m hrmodel.predict --date 2026-07-30 [--refresh]``
+
+1. ``--refresh``: incremental statcast pull through yesterday, rebuild the
+   current season's PA table, score new batted balls with the persisted
+   xHR model, and force-rebuild the event caches.
+2. Pull the date's schedule + probables + posted lineups
+   (``hydrate=probablePitcher,lineups``; the hydrated player lists are in
+   batting order). Where a lineup is unposted, project the team's most
+   common lineup vs the probable starter's hand over the last 30 days and
+   flag ``lineup_projected=True``.
+3. Weather forecast from the Open-Meteo forecast endpoint (same variable
+   derivations as the archive); park monthly climatology (historical
+   archive means) as fallback; NaN weather tolerated by the model.
+4. Assemble slate rows through the SAME ``slate.assemble`` path as
+   training, score with the live model (falls back to "best" if the live
+   artifact does not exist), calibrate.
+5. Write ``predictions/YYYY-MM-DD.csv`` ranked by p_hr with top-5
+   feature contributions per row (LightGBM pred_contrib) and flags;
+   print a top-25 table.
+
+Missing-input behavior: no probable pitcher -> bullpen-heavy mixture +
+``starter_known=0`` flag; no weather -> climatology/NaN; unknown players ->
+league-prior features.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import typer
+
+from hrmodel import config
+from hrmodel.build import player_day as pdy
+from hrmodel.build import slate as slate_mod
+from hrmodel.ingest.parks import park_table
+from hrmodel.ingest.weather import FORECAST_URL, HOURLY_VARS, _fetch_hourly, derive_features
+
+log = logging.getLogger(__name__)
+app = typer.Typer(add_completion=False)
+
+
+# ---------------------------------------------------------------------------
+# Refresh
+# ---------------------------------------------------------------------------
+def refresh_data() -> None:
+    from hrmodel.build import pa as pa_mod
+    from hrmodel.ingest import schedule as sched_mod
+    from hrmodel.ingest import statcast as sc
+    from hrmodel.ingest import weather as wx_mod
+
+    log.info("refresh: incremental statcast pull...")
+    sc.update()
+    season = config.current_season()
+    log.info("refresh: rebuilding season %s schedule + PA table...", season)
+    sched_mod.build_season(season, force=True)
+    pa_mod.build_season(season, force=True)
+    wx_mod.backfill([season])
+    _score_new_bbe()
+    log.info("refresh: rebuilding event caches...")
+    pdy.batter_events(force=True)
+    pdy.pitcher_game_events(force=True)
+    from hrmodel.build import zonefit
+    zonefit.build_cell_tables(force=True)
+    zonefit.batter_class_events(force=True)
+
+
+def _score_new_bbe() -> None:
+    """Score batted balls not yet in bbe_scores with the persisted xHR
+    model and refresh the batter-game aggregates."""
+    import lightgbm as lgb
+
+    from hrmodel.build import xhr as xhr_mod
+
+    scores_path = xhr_mod.XHR_DIR / "bbe_scores.parquet"
+    if not scores_path.exists() or not xhr_mod.MODEL_PATH.exists():
+        log.warning("xhr artifacts missing; run the full xhr build first")
+        return
+    old = pd.read_parquet(scores_path)
+    bbe = xhr_mod._load_bbe([config.current_season()])
+    new = bbe.merge(old[["game_pk", "at_bat_number"]].drop_duplicates(),
+                    on=["game_pk", "at_bat_number"], how="left", indicator=True)
+    new = new[new["_merge"] == "left_only"].drop(columns="_merge")
+    if new.empty:
+        log.info("refresh: no new BBE to score")
+        return
+    m = lgb.Booster(model_file=str(xhr_mod.MODEL_PATH))
+    new["xhr"] = np.where(new["tracked"],
+                          m.predict(new[xhr_mod.FEATURES]), np.nan)
+    new = xhr_mod.impute_untracked(new)
+    allbbe = pd.concat([old, new.drop(columns=["tracked"])], ignore_index=True)
+    allbbe.to_parquet(scores_path, index=False)
+    xhr_mod.aggregate_batter_game(allbbe).to_parquet(
+        xhr_mod.XHR_DIR / "batter_game.parquet", index=False)
+    log.info("refresh: scored %d new BBE", len(new))
+
+
+# ---------------------------------------------------------------------------
+# Today's games & lineups
+# ---------------------------------------------------------------------------
+def fetch_day(date: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(games, posted_lineups) for the date, from the live schedule."""
+    import statsapi
+
+    data = statsapi.get("schedule", {
+        "sportId": 1, "startDate": date, "endDate": date,
+        "hydrate": "probablePitcher,lineups"})
+    games, lineups = [], []
+    for d in data.get("dates", []):
+        for g in d.get("games", []):
+            if g.get("gameType") not in ("R", "F", "D", "L", "W"):
+                continue
+            home, away = g["teams"]["home"], g["teams"]["away"]
+            games.append({
+                "game_pk": g["gamePk"],
+                "season": int(g["season"]),
+                "game_type": g.get("gameType"),
+                "official_date": g.get("officialDate"),
+                "game_datetime_utc": g.get("gameDate"),
+                "abstract_status": g.get("status", {}).get("abstractGameState"),
+                "home_team_id": home["team"]["id"], "home_team": home["team"]["name"],
+                "away_team_id": away["team"]["id"], "away_team": away["team"]["name"],
+                "venue_id": g.get("venue", {}).get("id"),
+                "day_night": g.get("dayNight"),
+                "doubleheader": g.get("doubleHeader"),
+                "game_number": g.get("gameNumber"),
+                "home_probable_id": (home.get("probablePitcher") or {}).get("id"),
+                "away_probable_id": (away.get("probablePitcher") or {}).get("id"),
+                "home_starter_id": None, "away_starter_id": None,
+            })
+            lu = g.get("lineups") or {}
+            for side, key, team in (("home", "homePlayers", home), ("away", "awayPlayers", away)):
+                for slot, p in enumerate(lu.get(key) or [], start=1):
+                    lineups.append({
+                        "game_pk": g["gamePk"], "side": side,
+                        "team_id": team["team"]["id"],
+                        "batter_id": p["id"], "batter_name": p.get("fullName"),
+                        "lineup_slot": slot,
+                        "position": p.get("primaryPosition", {}).get("abbreviation"),
+                    })
+    return pd.DataFrame(games), pd.DataFrame(lineups)
+
+
+def project_lineups(games: pd.DataFrame, have: pd.DataFrame,
+                    pit_hands: pd.DataFrame, asof: pd.Timestamp) -> pd.DataFrame:
+    """Most-common lineup vs the starter's hand over the last 30 days for
+    teams whose lineup is not posted."""
+    hist_lu = slate_mod._all_lineups()
+    hist_games = pdy.game_index()[["game_pk", "ts", "home_team_id",
+                                   "away_team_id", "home_starter_id",
+                                   "away_starter_id"]]
+    hist = hist_lu.merge(hist_games, on="game_pk")
+    hist = hist[(hist["ts"] < asof) & (hist["ts"] >= asof - pd.Timedelta(days=30))]
+    opp_starter = np.where(hist["side"] == "home", hist["away_starter_id"],
+                           hist["home_starter_id"])
+    hist["opp_starter"] = opp_starter
+    hist = hist.merge(pit_hands.rename(columns={"pitcher": "opp_starter"}),
+                      on="opp_starter", how="left")
+    hist["opp_hand"] = hist["throws"].fillna("R")
+
+    posted = set(zip(have["game_pk"], have["side"])) if not have.empty else set()
+    out = []
+    for _, g in games.iterrows():
+        for side in ("home", "away"):
+            if (g["game_pk"], side) in posted:
+                continue
+            team_id = g[f"{side}_team_id"]
+            opp_prob = g["away_probable_id" if side == "home" else "home_probable_id"]
+            hand_row = pit_hands[pit_hands["pitcher"] == opp_prob]
+            hand = hand_row["throws"].iloc[0] if len(hand_row) else "R"
+            th = hist[(hist["team_id"] == team_id) & (hist["opp_hand"] == hand)]
+            if th.empty:
+                th = hist[hist["team_id"] == team_id]
+            if th.empty:
+                continue
+            chosen: set[int] = set()
+            for slot in range(1, 10):
+                cands = (th[th["lineup_slot"] == slot]["batter_id"]
+                         .value_counts())
+                pick = next((b for b in cands.index if b not in chosen), None)
+                if pick is None:
+                    rest = th[~th["batter_id"].isin(chosen)]["batter_id"].value_counts()
+                    pick = rest.index[0] if len(rest) else None
+                if pick is None:
+                    continue
+                chosen.add(pick)
+                name = th[th["batter_id"] == pick]["batter_name"].iloc[0]
+                out.append({"game_pk": g["game_pk"], "side": side,
+                            "team_id": team_id, "batter_id": pick,
+                            "batter_name": name, "lineup_slot": slot,
+                            "position": None, "lineup_projected": True})
+    proj = pd.DataFrame(out)
+    if not have.empty:
+        have = have.copy()
+        have["lineup_projected"] = False
+    return pd.concat([have, proj], ignore_index=True)
+
+
+# ---------------------------------------------------------------------------
+# Forecast weather
+# ---------------------------------------------------------------------------
+def forecast_weather(games: pd.DataFrame) -> pd.DataFrame:
+    parks = park_table().set_index("venue_id")
+    rows = []
+    g = games.copy()
+    g["ts"] = pd.to_datetime(g["game_datetime_utc"], utc=True)
+    for vid, grp in g.groupby("venue_id"):
+        if vid not in parks.index:
+            continue
+        p = parks.loc[vid]
+        try:
+            wx = _fetch_hourly(FORECAST_URL, {
+                "latitude": p["lat"], "longitude": p["lon"],
+                "hourly": HOURLY_VARS, "wind_speed_unit": "ms",
+                "timezone": "UTC", "forecast_days": 3})
+        except Exception as e:  # noqa: BLE001 - fall through to climatology
+            log.warning("forecast failed for venue %s: %s", vid, e)
+            wx = pd.DataFrame()
+        for _, game in grp.iterrows():
+            row = {"game_pk": game["game_pk"]}
+            if not wx.empty:
+                i = (wx["time_utc"] - game["ts"]).abs().idxmin()
+                h = wx.loc[i].to_dict()
+                row.update({k: h.get(k) for k in
+                            ("temp_c", "wind_speed", "wind_dir_from",
+                             "humidity_pct", "pressure_hpa", "precip_mm")})
+            rows.append(row)
+    out = pd.DataFrame(rows)
+    if out.empty:
+        out = pd.DataFrame({"game_pk": games["game_pk"]})
+    out = games[["game_pk", "venue_id"]].merge(out, on="game_pk", how="left")
+    out = out.merge(park_table()[["venue_id", "cf_azimuth_deg", "roof_type"]],
+                    on="venue_id", how="left")
+    for c in ("temp_c", "wind_speed", "wind_dir_from", "humidity_pct",
+              "pressure_hpa", "precip_mm"):
+        if c not in out.columns:
+            out[c] = np.nan
+    out = _climatology_fill(out)
+    out = derive_features(out)
+    keep = ["game_pk", "temp_c", "humidity_pct", "pressure_hpa", "precip_mm",
+            "wind_out_mps", "wind_cross_mps", "roof_likely_closed"]
+    return out[keep]
+
+
+def _climatology_fill(out: pd.DataFrame) -> pd.DataFrame:
+    """Fill missing temp/humidity/pressure from the venue's historical
+    archive means for this month; leave wind missing (-> NaN components)."""
+    month = dt.date.today().month
+    for i, row in out[out["temp_c"].isna()].iterrows():
+        files = sorted((config.WEATHER_DIR / f"venue={int(row['venue_id'])}").glob("*.parquet")) \
+            if pd.notna(row["venue_id"]) else []
+        if not files:
+            continue
+        hist = pd.concat([pd.read_parquet(f) for f in files[-3:]])
+        hist = hist[pd.to_datetime(hist["time_utc"]).dt.month == month]
+        if hist.empty:
+            continue
+        for c in ("temp_c", "humidity_pct", "pressure_hpa"):
+            out.loc[i, c] = hist[c].mean()
+        out.loc[i, "precip_mm"] = 0.0
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Main entry
+# ---------------------------------------------------------------------------
+def predict_date(date: str, refresh: bool = False,
+                 model_subdir: str | None = None) -> Path:
+    if refresh:
+        refresh_data()
+    games, posted = fetch_day(date)
+    if games.empty:
+        raise SystemExit(f"no MLB games on {date}")
+    games["ts"] = pd.to_datetime(games["game_datetime_utc"], utc=True)
+    log.info("%s: %d games, %d posted lineup rows", date, len(games), len(posted))
+
+    ctx = {
+        "batter_events": pdy.batter_events(),
+        "hands": pdy.player_hands(),
+        "expected_pa": slate_mod.build_expected_pa_table(),
+        "relief_events": slate_mod.team_relief_events(),
+        "xhr_batter_game": None,
+    }
+    bat_hands, pit_hands = ctx["hands"]
+    asof = pd.to_datetime(games["ts"].min())
+    lineups = project_lineups(games, posted, pit_hands, asof)
+    if lineups.empty:
+        raise SystemExit("no lineups available or projectable")
+    flags = lineups[["game_pk", "batter_id", "lineup_projected"]].rename(
+        columns={"batter_id": "batter"})
+
+    feats_df = slate_mod.assemble(
+        lineups.drop(columns=["lineup_projected"]), games, ctx,
+        weather_fn=lambda g: forecast_weather(g))
+    feats_df = feats_df.merge(flags, on=["game_pk", "batter"], how="left")
+
+    subdir = model_subdir or ("live" if (config.MODELS_DIR / "hr_model" / "live" / "model.txt").exists() else "best")
+    from hrmodel.model.train import load_model
+    model, iso, feat_cols, meta = load_model(subdir)
+    for c in feat_cols:
+        if c not in feats_df.columns:
+            feats_df[c] = np.nan
+    X = feats_df[feat_cols]
+    raw = model.predict(X)
+    feats_df["p_hr"] = iso.predict(raw)
+
+    contrib = model.predict(X, pred_contrib=True)[:, :-1]
+    order = np.argsort(-np.abs(contrib), axis=1)[:, :5]
+    names = np.array(feat_cols)
+    feats_df["top_factors"] = [
+        "; ".join(f"{names[j]}={contrib[i, j]:+.3f}" for j in order[i])
+        for i in range(len(feats_df))
+    ]
+
+    # starter name lookup for output
+    import statsapi
+    starter_ids = feats_df["starter_id"].dropna().astype(int).unique().tolist()
+    id2name = {}
+    if starter_ids:
+        try:
+            people = statsapi.get("people", {"personIds": ",".join(map(str, starter_ids))})
+            id2name = {p["id"]: p["fullName"] for p in people.get("people", [])}
+        except Exception:  # noqa: BLE001
+            pass
+    feats_df["starter_name"] = feats_df["starter_id"].map(
+        lambda x: id2name.get(int(x)) if pd.notna(x) else None)
+    parks = park_table()[["venue_id", "name"]].rename(columns={"name": "park"})
+    feats_df = feats_df.merge(parks, on="venue_id", how="left")
+
+    out_cols = ["batter_name", "team", "opponent", "starter_name", "park",
+                "p_hr", "lineup_slot", "b_side", "starter_hand", "platoon_adv",
+                "lineup_projected", "starter_known", "top_factors"]
+    result = (feats_df[out_cols].sort_values("p_hr", ascending=False)
+              .reset_index(drop=True))
+    config.PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = config.PREDICTIONS_DIR / f"{date}.csv"
+    result.to_csv(out_path, index=False)
+
+    top25 = result.head(25)[["batter_name", "team", "opponent", "starter_name",
+                             "park", "p_hr", "lineup_projected"]].copy()
+    top25["p_hr"] = top25["p_hr"].round(4)
+    print(f"\nTop 25 HR probabilities for {date} (model: {subdir}):\n")
+    print(top25.to_string(index=True))
+    print(f"\nwrote {out_path} ({len(result)} batters)")
+    return out_path
+
+
+@app.command()
+def main(
+    date: str = typer.Option(None, "--date", help="YYYY-MM-DD (default today)"),
+    refresh: bool = typer.Option(False, "--refresh"),
+    model_subdir: str = typer.Option(None, "--model", help="best | ablation_alpha1 | live"),
+) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    predict_date(date or dt.date.today().isoformat(), refresh=refresh,
+                 model_subdir=model_subdir)
+
+
+if __name__ == "__main__":
+    app()

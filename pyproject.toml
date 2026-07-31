@@ -1,0 +1,32 @@
+[project]
+name = "hrmodel"
+version = "0.1.0"
+description = "Daily MLB home-run probability model: leakage-free feature store + calibrated LightGBM"
+requires-python = ">=3.11"
+dependencies = [
+    "pybaseball>=2.2.7",
+    "MLB-StatsAPI>=1.7",
+    "pandas>=2.1",
+    "pyarrow>=14",
+    "duckdb>=0.10",
+    "lightgbm>=4.3",
+    "scikit-learn>=1.4",
+    "requests>=2.31",
+    "tenacity>=8.2",
+    "pytest>=8.0",
+    "matplotlib>=3.8",
+    "tqdm>=4.66",
+    "typer>=0.12",
+    "tabulate>=0.10.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["hrmodel"]
+
+[tool.pytest.ini_options]
+testpaths = ["hrmodel/tests"]
+addopts = "-q"
