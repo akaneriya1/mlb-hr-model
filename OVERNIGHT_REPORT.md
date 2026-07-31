@@ -122,3 +122,47 @@ pass itself).
   spray signing + xHR aggregation 4, incl. 2015+2016 HR-totals check).
 - Stage 7 will NOT be started regardless of checkpoint outcomes, per
   instruction.
+
+---
+
+## Checkpoint (a) — PA tables + HR totals (2026-07-31 02:15)
+
+Backfill finished with **2,284 day files stored and an EMPTY failed
+manifest** (zero failed dates all run). One day was missing at completion:
+2026-07-30 (last night — Savant had not posted it yet at 02:10). Two
+decisions recorded:
+
+1. **Bug found & fixed during the retry pass:** a zero-pitch response for
+   a very recent date was being written to the empty-dates manifest, which
+   would have permanently skipped a real game day pulled before Savant
+   posted it. `write_day` now refuses to mark days within the last 3 days
+   as empty (they stay "missing" and retry on the next `--update`);
+   2026-07-30 was removed from the manifest. This strengthens
+   resumability; no tolerance or validation was touched.
+2. All PA tables force-rebuilt from the complete raw partitions (the
+   stale-partition guard fired only for 2026, as expected, for that one
+   missing day).
+
+### HR totals: PA table vs official (StatsAPI team season sums, gameType=R)
+
+| season | PA-table HR | official HR | rel err | pass |
+|---|---|---|---|---|
+| 2015 | 4909 | 4909 | 0.000000 | YES |
+| 2016 | 5610 | 5610 | 0.000000 | YES |
+| 2017 | 6105 | 6105 | 0.000000 | YES |
+| 2018 | 5585 | 5585 | 0.000000 | YES |
+| 2019 | 6776 | 6776 | 0.000000 | YES |
+| 2020 | 2304 | 2304 | 0.000000 | YES |
+| 2021 | 5944 | 5944 | 0.000000 | YES |
+| 2022 | 5215 | 5215 | 0.000000 | YES |
+| 2023 | 5868 | 5868 | 0.000000 | YES |
+| 2024 | 5453 | 5453 | 0.000000 | YES |
+| 2025 | 5650 | 5650 | 0.000000 | YES |
+| 2026* | 3766 | 3784 | 0.004757 | YES |
+
+*2026 is in-season; both sides are season-to-date, and the 18-HR gap is
+exactly the one unposted day (2026-07-30). All eleven complete seasons
+match the official totals **exactly** — 0.000000 relative error, far
+inside the 1% gate. `pytest test_pa_construction.py`: 4 passed.
+
+**CHECKPOINT (a): PASS. Proceeding to (b).**

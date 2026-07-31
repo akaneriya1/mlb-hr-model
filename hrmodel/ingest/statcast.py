@@ -114,8 +114,17 @@ def _pull_day_raw(day: dt.date) -> pd.DataFrame:
 
 
 def write_day(day: dt.date, df: pd.DataFrame) -> None:
-    """Write one day's pitches, or record the day as empty."""
+    """Write one day's pitches, or record the day as empty.
+
+    Days in the last 3 days that return zero pitches are NOT marked empty:
+    Savant posts data with a lag, so an early pull of a real game day would
+    otherwise be skipped forever. They stay "missing" and are retried on
+    the next update.
+    """
     if df is None or len(df) == 0:
+        if day >= dt.date.today() - dt.timedelta(days=3):
+            log.info("statcast %s: 0 pitches but recent — will retry later", day)
+            return
         empty = _load_manifest(EMPTY_MANIFEST)
         empty.add(day.isoformat())
         _save_manifest(EMPTY_MANIFEST, empty)
