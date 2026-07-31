@@ -56,7 +56,11 @@ XHR_DIR = config.INTERIM_DIR / "xhr"
 MODEL_PATH = config.MODELS_DIR / "xhr_model.txt"
 META_PATH = config.MODELS_DIR / "xhr_model_meta.json"
 
-FEATURES = ["launch_speed", "launch_angle", "abs_spray", "pull_flag"]
+# ``season`` tracks league-wide ball-aerodynamics drift (juiced 2017/2019,
+# deadened 2021+): without it the pooled EV/LA->HR mapping misses per-season
+# HR sums by 10-20% with era-signed errors. Season is shared league context
+# (known pregame), so the label remains park- and weather-neutral.
+FEATURES = ["launch_speed", "launch_angle", "abs_spray", "pull_flag", "season"]
 
 PARAMS = dict(
     objective="binary",
@@ -67,7 +71,7 @@ PARAMS = dict(
     bagging_fraction=0.9,
     bagging_freq=1,
     lambda_l2=1.0,
-    monotone_constraints=[1, 0, 0, 0],  # increasing in launch_speed
+    monotone_constraints=[1, 0, 0, 0, 0],  # increasing in launch_speed
     verbosity=-1,
     seed=config.RANDOM_SEED,
 )

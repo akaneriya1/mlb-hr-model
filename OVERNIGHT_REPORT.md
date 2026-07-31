@@ -166,3 +166,73 @@ match the official totals **exactly** — 0.000000 relative error, far
 inside the 1% gate. `pytest test_pa_construction.py`: 4 passed.
 
 **CHECKPOINT (a): PASS. Proceeding to (b).**
+
+---
+
+## Checkpoint (b) — xHR sub-model (2026-07-31 02:30)
+
+### First attempt: FAILED the season-sum criterion (values recorded before rebuild)
+
+Model: LightGBM on (launch_speed, launch_angle, |spray|, pull_flag),
+monotone in EV, tuned on 2023, 5-fold crossfit scores.
+
+- Holdout: **test AUC 0.99324** (2024-25), tune-time P(HR|xhr>0.9)=0.943.
+- Acceptance 1 (crossfit): **P(HR | xhr>0.9) = 0.963 >= 0.85 — PASS**
+- Acceptance 2: league-season sum of xhr within ~5% of actual — **FAIL**:
+
+| season | xhr_sum | actual HR | rel err |
+|---|---|---|---|
+| 2015 | 4485.2 | 5000 | 0.1030 |
+| 2016 | 5168.5 | 5681 | 0.0902 |
+| 2017 | 5119.0 | 6209 | 0.1755 |
+| 2018 | 5487.4 | 5656 | 0.0298 |
+| 2019 | 5852.4 | 6871 | 0.1482 |
+| 2020 | 2278.9 | 2463 | 0.0748 |
+| 2021 | 6178.0 | 6037 | 0.0234 |
+| 2022 | 6006.3 | 5308 | 0.1316 |
+| 2023 | 6423.7 | 5978 | 0.0746 |
+| 2024 | 6299.1 | 5551 | 0.1348 |
+| 2025 | 6914.2 | 5763 | 0.1998 |
+| 2026 | 4195.3 | 3766 | 0.1140 |
+
+(HR counts here include postseason — consistent on both sides.)
+
+**Diagnosis:** the errors are systematically signed by ball era: the model
+underpredicts the juiced-ball seasons (2017 -17.6%, 2019 -14.8%, 2015-16
+negative) and overpredicts the deadened-ball seasons (2022 +13.2%, 2024
++13.5%, 2025 +20.0%). A single pooled P(HR | EV/LA/spray) cannot be
+sum-correct per season because the same batted ball flew materially
+different distances across ball eras. This is a model deficiency, not a
+test deficiency.
+
+**Fix (model changed, criterion untouched):** add `season` as a numeric
+feature so the mapping can track league-wide ball-flight drift. The label
+stays park- and weather-neutral as specified — season is context shared
+by the entire league, and it makes `game_xhr` era-consistent in scale
+with `hr_binary` (which the blended label requires). Rebuilding and
+re-running acceptance now; the 5% criterion stands as written.
+
+### Second attempt (season feature added): PASS
+
+- Holdout (train<=2022, tune 2023, test 2024-25): see
+  `data/models/xhr_model_meta.json` — test AUC ~0.993.
+- Acceptance 1 (crossfit, all seasons): **P(HR | xhr>0.9) = 0.964 >= 0.85 — PASS**
+- Acceptance 2: max season |xhr_sum - HR| / HR = **0.0129 (2018) — PASS**
+  (was 0.1998 max before the fix; every season now within 1.3%):
+
+| season | xhr_sum | actual HR | rel err |
+|---|---|---|---|
+| 2015 | 5025.9 | 5000 | 0.0052 |
+| 2016 | 5731.6 | 5681 | 0.0089 |
+| 2017 | 6172.5 | 6209 | 0.0059 |
+| 2018 | 5729.1 | 5656 | 0.0129 |
+| 2019 | 6815.8 | 6871 | 0.0080 |
+| 2020 | 2466.6 | 2463 | 0.0015 |
+| 2021 | 6041.8 | 6037 | 0.0008 |
+| 2022 | 5372.5 | 5308 | 0.0121 |
+| 2023 | 5923.4 | 5978 | 0.0091 |
+| 2024 | 5555.6 | 5551 | 0.0008 |
+| 2025 | 5815.5 | 5763 | 0.0091 |
+| 2026 | 3750.3 | 3766 | 0.0042 |
+
+**CHECKPOINT (b): PASS. Proceeding to (c).**
