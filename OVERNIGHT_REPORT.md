@@ -1,0 +1,124 @@
+# Overnight run report
+
+Protocol: answer 3 pre-flight questions; when backfill completes, run
+checkpoints (a) PA + HR totals, (b) xHR acceptance, (c) feature store +
+slates, (d) full leakage battery — committing after each, appending full
+results here. HARD STOP before Stage 7 main-model training (requires
+explicit authorization).
+
+---
+
+## 0. Pre-flight answers (2026-07-30 ~23:55 local)
+
+### Q1 — The 2015 HR-totals test failure
+
+**What the test computed:** `COUNT(*)` of PA-table rows with
+`outcome = 'HR' AND game_type = 'R'` from
+`data/interim/pa/season=2015.parquet`.
+
+**Comparison target:** official MLB regular-season league total, obtained
+by summing the 30 teams' `homeRuns` from MLB StatsAPI
+`teams_stats(season=2015, group=hitting, stats=season, gameType=R)` —
+i.e., MLB's own published team season stats, cached to
+`data/interim/official_hr_totals.json`. For 2015 this returns **4,909**,
+which matches the widely published 2015 league total. (This source was
+chosen at design time over hard-coded constants because it is verifiable
+and covers 2025/2026; it was validated against known figures: 2015=4,909,
+2019=6,776, 2024=5,453.)
+
+**Why they differed at failure time:** the PA parquet being tested was a
+**stale artifact**: it had been force-built earlier in the session for
+smoke-testing, when the raw 2015 statcast partition was only partially
+downloaded (the backfill was still running). The test's season-completeness
+gate checks the RAW partition (which had just completed), not the build
+time of the derived PA table, so it correctly flagged the mismatch. The
+failing computed value was not recorded before the rebuild overwrote the
+file; it was necessarily below 4,909 because roughly the final weeks of
+the season were absent from raw data when that stale table was built.
+
+**What was changed: nothing in the test.** No tolerance change, no
+comparison-target change, no game-type-filter change — `git log` shows the
+test file untouched between the failing and passing runs. The fix was
+rebuilding the derived artifact from the now-complete raw partition:
+`build_season(2015, force=True)` → computed **4,909 vs official 4,909,
+rel_err 0.0000** — an exact match, well inside the 1% gate.
+
+**Hardening added now** (strengthens, does not accommodate):
+`pa.build_season` logs a loud warning when building from a raw partition
+with missing days, and checkpoint (a) will force-rebuild every season from
+completed raw data before validating, so a stale partial build cannot
+silently pass through again.
+
+### Q2 — Time-shift canary: precise assertion
+
+Construction: every slate row's label is replaced by the same batter's
+NEXT game's `hr_binary` (`groupby(batter).shift(-1)` in time order); a
+small LightGBM is trained on train years and evaluated on test years for
+both label sets, with **identical features**.
+
+**Test passes when:** `auc_true − auc_shifted < 0.05` AND
+`auc_shifted < auc_true + 0.02` AND `auc_shifted > 0.55`.
+**Test fails when:** the model scores ≥ 0.05 AUC better against the
+current game's outcome than against the next game's outcome (only a
+feature that encodes the row's own game result can produce that gap,
+since the two fits differ in nothing but the label), OR shifted labels
+outperform true labels by > 0.02 (event/label alignment off by one game),
+OR shifted AUC ≤ 0.55 (feature store broken).
+
+**Direction, stated explicitly:** yes — performance against forward-
+shifted labels is expected to be WORSE than against true labels, because
+the game-context features (park, opposing pitcher, weather, lineup slot)
+describe the true game only. The gap for a clean pipeline is expected to
+be small (a few hundredths of AUC), not a collapse to the shuffled
+baseline (~0.5). A literal collapse-to-0.5 assertion is unsatisfiable for
+a CORRECT feature set: persistent batter skill predicts the next game
+above chance by construction — that is precisely why the spec itself
+designates trailing-750-PA HR/PA (baseline b) as a strong baseline. The
+quantity that discriminates leakage is the GAP: a leak inflates
+`auc_true` toward ~1.0 while `auc_shifted` stays at the skill ceiling
+(~0.6), producing a gap of ~0.3-0.4 and a loud failure; a clean pipeline
+produces a gap near 0.01-0.03. The test now prints both AUCs and the gap
+verbatim so checkpoint (d) reports the actual numbers for review; if,
+upon seeing them, a stricter criterion is preferred, it can be tightened
+from evidence rather than assumption.
+
+The prior docstring phrasing ("must NOT beat the shifted model by a wide
+margin") described this same gap check — the assertion was neither
+inverted nor vacuous — but it was imprecise; the test now also asserts
+the direction lower bound (`auc_shifted < auc_true + 0.02`) and states
+pass/fail conditions exactly as above.
+
+### Q3 — Backfill status by season (as of 2026-07-30 23:52)
+
+| season | window days | stored | empty | failed | still missing |
+|---|---|---|---|---|---|
+| 2015 | 211 | 201 | 10 | 0 | 0 |
+| 2016 | 214 | 203 | 11 | 0 | 0 |
+| 2017 | 214 | 17 | 0 | 0 | 197 |
+| 2018 | 214 | 0 | 0 | 0 | 214 |
+| 2019 | 225 | 0 | 0 | 0 | 225 |
+| 2020 | 97 | 0 | 0 | 0 | 97 |
+| 2021 | 216 | 137 | 4 | 0 | 75 |
+| 2022 | 213 | 0 | 0 | 0 | 213 |
+| 2023 | 217 | 1 | 1 | 0 | 215 |
+| 2024 | 225 | 0 | 0 | 0 | 225 |
+| 2025 | 229 | 0 | 0 | 0 | 229 |
+| 2026 | 127 | 0 | 0 | 0 | 127 |
+
+**Failed manifest: empty — zero failed dates; no season exceeds the
+5-failure flag threshold.** Two pullers are running (puller 1
+chronologically from 2017, puller 2 from 2021); the 2023 stored=1/empty=1
+rows are from the initial API validation test. Estimated completion:
+~2-3 h. Before checkpoint (a), any dates that appear in the failed
+manifest will be retried (`backfill()` also performs an end-of-run retry
+pass itself).
+
+### Housekeeping recorded
+
+- The throwaway 2015-only model artifact used to dry-run the predict CLI
+  mechanics was **deleted** (`data/models/hr_model/` removed) so no
+  ambiguity exists about Stage 7: **no main-model training has occurred**.
+- Unit tests currently passing: 12 (as-of engine 8, PA construction +
+  spray signing + xHR aggregation 4, incl. 2015+2016 HR-totals check).
+- Stage 7 will NOT be started regardless of checkpoint outcomes, per
+  instruction.

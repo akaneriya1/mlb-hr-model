@@ -115,6 +115,15 @@ def build_season(season: int, force: bool = False) -> Path | None:
     out = pa_path(season)
     if out.exists() and not force:
         return out
+    # Guard against the stale-artifact failure mode: building from a raw
+    # partition that is still mid-backfill silently undercounts everything.
+    from hrmodel.ingest.statcast import missing_days
+
+    n_missing = len(missing_days([season])) if season in config.SEASON_DATE_RANGES else 0
+    if n_missing:
+        log.warning("PA season %s: raw statcast partition is INCOMPLETE "
+                    "(%d days missing) — table will undercount until rebuilt "
+                    "with force=True after the backfill", season, n_missing)
     glob = season_glob(season)
     con = duckdb.connect()
     try:

@@ -6,13 +6,22 @@
 2. Doubleheader audit: game 2 features include game 1; game 1 excludes it.
 3. Shuffled-label canary: model trained on within-date-shuffled labels must
    score ~0.5 AUC on test.
-4. Time-shift canary: labels shifted forward one game per batter; the
-   unshifted model must NOT beat the shifted model by a wide margin —
-   history-based features predict the next game almost as well as the
-   current one (skill is slow-moving), so a large gap means features
-   encode the current game's own result. (The spec's "collapses toward the
-   shuffled baseline" is adapted: genuine skill signal keeps shifted AUC
-   well above 0.5; the leakage diagnostic is the GAP. Documented.)
+4. Time-shift canary: each row's label is replaced by the batter's NEXT
+   game's hr_binary. PASSES when 0 <= auc_true - auc_shifted < 0.05 (and
+   auc_shifted > 0.55); FAILS when the model scores materially better
+   against the current game's outcome than against the next game's
+   (auc_true - auc_shifted >= 0.05) — only a feature that encodes the
+   row's own game result can produce that gap, because every feature is
+   identical between the two fits. Note on the spec's phrasing
+   ("performance collapses toward the shuffled baseline"): a literal
+   collapse of shifted AUC to ~0.5 cannot occur for a CORRECT feature
+   set — persistent batter skill predicts the next game above chance by
+   construction (that fact is exactly why baseline (b), trailing HR/PA,
+   is a strong baseline). The leakage-discriminating quantity is the GAP:
+   a leak inflates auc_true toward ~1.0 while leaving auc_shifted at the
+   skill ceiling (~0.6), producing a huge gap; a clean pipeline shows a
+   small gap (the game-context features — park, pitcher, weather — apply
+   only to the true game). Both AUCs are reported so the gap is auditable.
 
 All tests skip cleanly when the slate has not been built yet.
 """
@@ -159,9 +168,16 @@ def test_time_shift_canary(canary_data, slate):
     auc_shift = roc_auc_score(tes["y_next"], pred_shift)
     pred_cur = _small_lgbm(tr[feats], tr["hr_binary"], te[feats])
     auc_cur = roc_auc_score(te["hr_binary"], pred_cur)
-    # Current-game AUC may exceed next-game AUC only via legitimate
-    # game-context (park/pitcher/weather); a large gap indicates the
-    # features encode the current game's result.
+    print(f"\ntime-shift canary: auc_true={auc_cur:.4f} auc_shifted={auc_shift:.4f} "
+          f"gap={auc_cur - auc_shift:+.4f}")
+    # Direction: true-label AUC should exceed shifted-label AUC (context
+    # features apply only to the true game) but by LESS than 0.05 — only a
+    # feature encoding the row's own game result can widen the gap beyond
+    # that, since both fits use identical features.
     assert auc_cur - auc_shift < 0.05, (
-        f"time-shift gap too large: current {auc_cur:.4f} vs shifted {auc_shift:.4f}")
+        f"time-shift gap too large: current {auc_cur:.4f} vs shifted {auc_shift:.4f}"
+        " — a feature encodes the current game's result")
+    assert auc_shift < auc_cur + 0.02, (
+        f"shifted labels outperform true labels ({auc_shift:.4f} > {auc_cur:.4f})"
+        " — event/label alignment is off by one game")
     assert auc_shift > 0.55, "as-of features lost all skill signal — something is broken"

@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -49,8 +50,12 @@ def _load_manifest(path: Path) -> set[str]:
 
 
 def _save_manifest(path: Path, dates: set[str]) -> None:
+    """Atomic write (temp + rename) so concurrent pullers cannot tear the
+    file; a lost update between processes only means a harmless re-pull."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(sorted(dates), indent=0))
+    tmp = path.with_suffix(f".tmp{os.getpid()}")
+    tmp.write_text(json.dumps(sorted(dates), indent=0))
+    tmp.replace(path)
 
 
 # ---------------------------------------------------------------------------
