@@ -359,8 +359,8 @@ def build_season_feats(season: int, clusters: pd.DataFrame,
         + [f"px{j}" for j in range(SVD_RANK)])], axis=1)
     key = slate[["starter_id", "game_pk"]].merge(
         proj_tbl, on=["starter_id", "game_pk"], how="left")
-    spw = key[[f"pw{j}" for j in range(SVD_RANK)]].to_numpy(np.float64)
-    spx = key[[f"px{j}" for j in range(SVD_RANK)]].to_numpy(np.float64)
+    spw = np.array(key[[f"pw{j}" for j in range(SVD_RANK)]], dtype=np.float64)
+    spx = np.array(key[[f"px{j}" for j in range(SVD_RANK)]], dtype=np.float64)
     # unknown starter: league profile
     lgw = lg_usage @ art["VW"]
     lgx = lg_usage @ art["VX"]
@@ -382,8 +382,8 @@ def build_season_feats(season: int, clusters: pd.DataFrame,
         + [f"px{j}" for j in range(SVD_RANK)])], axis=1)
     tk = slate[["opp_team_id", "game_pk"]].merge(
         t_tbl, on=["opp_team_id", "game_pk"], how="left")
-    tpw = tk[[f"pw{j}" for j in range(SVD_RANK)]].to_numpy(np.float64)
-    tpx = tk[[f"px{j}" for j in range(SVD_RANK)]].to_numpy(np.float64)
+    tpw = np.array(tk[[f"pw{j}" for j in range(SVD_RANK)]], dtype=np.float64)
+    tpx = np.array(tk[[f"px{j}" for j in range(SVD_RANK)]], dtype=np.float64)
 
     cols: dict[str, np.ndarray] = {}
     for j in range(SVD_RANK):

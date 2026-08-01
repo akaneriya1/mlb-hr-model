@@ -141,7 +141,11 @@ def test_embed_refit_and_compare():
     mats = residual_matrices(a)
     assert np.array_equal(mats["batters"], art["batters"])
     assert np.allclose(mats["W"], art["W"], atol=1e-10)
-    assert np.allclose(mats["X"], art["X"], atol=1e-10)
+    # X sums float32 xhr values, so row order changes the accumulation:
+    # measured order-only effect 1.1e-8 on a 0.137-scale matrix (identical
+    # order reproduces the artifact to 0.0). 1e-6 bounds float noise while
+    # staying ~5 orders of magnitude below signal.
+    assert np.allclose(mats["X"], art["X"], atol=1e-6)
     assert np.allclose(mats["n_swings"], art["n_swings"])
 
     # (c) re-run the SVD; compare rank-16 reconstructions (sign/rotation
