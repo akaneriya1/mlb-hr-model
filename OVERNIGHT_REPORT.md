@@ -632,3 +632,83 @@ booksum — historical builds keep the strict rule). First run succeeded:
 unmatched; predict CLI joined 247/270 rows and rendered both edge
 tables. Live snapshots are NOT written into the historical archive —
 tomorrow's catch-up stores today's exact morning/closing snapshots.
+
+---
+
+## Phase 1 — feature/architecture research (2026-08-01, authorized)
+
+Protocol: production (`data/models/hr_model/production/`) and the daily
+predict/collect-odds routine untouched. Research runs on the research
+split only (train <=2022, val 2023, frozen test 2024-2025; test touched
+exactly once, at step 6 after approval). Market data evaluation-only.
+Targets: (T1) beat production test log loss 0.34729 (the alpha=1.0
+config evaluated at Stage 9; production serves that config); (T2) shrink
+the Q5 overshoot (0.167 model vs 0.138 realized on test) and top-decile
+ECE; (T3 stretch) test AUC >= 0.6317 market-blind.
+
+### Pre-registered design (written before any building)
+
+All research features are SIDE-TABLES keyed by (batter, game_pk) under
+`data/features/research/`, joined onto the existing slate inside
+`model/ablation.py` only — nothing upstream of the feature store is
+modified; no existing test is modified; slate/production artifacts are
+byte-identical throughout.
+
+- **Group C** (`build/extras.py`): (1) air density at first pitch via the
+  two-component moist-air formula (Buck saturation vapor pressure);
+  roof-closed rows use indoor 21C/50%RH at station pressure; missing
+  inputs fall back to the ISA barometric formula from park elevation,
+  with an imputation flag. Raw weather columns stay. (2) times-through-
+  order exposure from lineup_slot s and starter expected_bf E: the
+  batter's k-th PA vs the starter is BF number s + 9(k-1); starter
+  removal modeled as uniform on [E-9, E+9], so
+  P(k-th PA happens) = clip((E + 9 - (s + 9(k-1))) / 18, 0, 1);
+  features = expected PAs vs starter, expected 2nd+/3rd+-time PAs, and
+  their shares. (3) trailing league HR-per-BBE as-of over (date-w,
+  date-1] for w in {30, 365} + their ratio (era/ball drift).
+- **Group A** (`build/stuff.py`): per-pitch physics-only damage model.
+  Inputs: release_speed, release_spin_rate, pfx_x/z, extension,
+  release_pos_x/z, spin_axis (x-components hand-mirrored so LHP/RHP
+  share one physics space), + differentials vs the pitcher's own PRIOR
+  fastball centroid (expanding as-of mean over previous games only).
+  No location, no count, no outcomes as inputs. Two LightGBM heads:
+  P(whiff | swing) and xhr-per-BBE (existing xHR scores as the contact
+  target). 5-fold cross-fit within <=2022; 2023+ scored by the frozen
+  <=2022 model (era-drift caveat: post-2022 stuff→outcome mapping shifts,
+  e.g. sweeper proliferation, are scored by a 2022-frozen mapping — the
+  scores stay valid as a pitch-quality index but their league mean can
+  drift; the as-of shrinkage toward the trailing league mean absorbs
+  level drift). Pitcher as-of features via the existing engine at
+  100/400/1200-BF windows implemented as 390/1560/4680-PITCH count
+  windows (league ~3.9 pitches/BF; the engine counts events and the
+  stream is per-pitch), overall + by 3-way pitch class; stuff trend =
+  last-3-starts mean minus last-30-day mean; batter-side as-of mean
+  stuff faced.
+- **Group B** (`build/embed.py`): k=64 k-means pitch-shape clusters on
+  standardized physics (fit <=2022 only, frozen assignments); per
+  (batter, cluster) shrunk residual whiff and xhr-per-BBE vs the
+  league-cluster mean; truncated SVD at rank r in {4, 8, 16} (tuned on
+  val); batter latent vectors + latent-fit scalars (batter vector
+  projected through cluster loadings onto the opposing starter's
+  trailing-365d as-of cluster-usage profile, and the opposing pen's
+  aggregate profile). STRICT expanding window: season S embeddings fit
+  only on seasons < S; per-season artifacts persist training-data max
+  date; rookies/thin batters get zero vectors + flag.
+- **New test file** `tests/test_submodel_boundaries.py`: for every
+  per-season embedding artifact and the stuff artifacts, assert
+  training-data max date < season start from artifact metadata; verify
+  one season's embedding by refit-and-compare from raw data.
+
+### Pre-registered ablation ladder (rule fixed before results)
+
+All on val 2023, production config `97a4a8501759` (alpha=1.0), early
+stop on val hr_binary, 3 seeds per rung (mean reported; rule applied to
+the mean). Rungs: base(491) -> +C -> +C+A -> +C+A+B, then leave-one-out
+for each kept group. KEEP a group iff (a) mean val log loss improves by
+>= 0.0003, OR (b) BOTH top-decile ECE and val-Q5 overshoot (val
+predictions joined to the 2023 odds archive, May 3+ subset, divergence
+quintiles vs closing consensus) improve with no val log-loss regression.
+ECE/overshoot computed on RAW (uncalibrated) val predictions —
+calibrating on val and measuring ECE on val would be circular; rung
+comparisons stay apples-to-apples. HARD STOP for review after the
+ladder, before any ensembling.
