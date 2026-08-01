@@ -578,3 +578,16 @@ all-in. Projection presented and approved: 716 dates / 8,626 games /
 pass unused), ~4.5 h wall, **170,680 credits actual** (vs 173.3k
 projected; 4,826,003 remaining). 3 games of 8,626 had no odds event
 (99.97% coverage). Raw store: `data/raw/odds/date=*.parquet`, 18 MB.
+
+### Step 3 — normalization + de-vig: COMPLETE, gate PASSED
+
+Name->MLBAM mapping from our lineups data (game-scoped exact, then
+in-game initial-form, then in-game unique-last-name, then season-global
+unique; non-player outcomes like "No Home Run" excluded). **Unmatched
+rate 0.66%** (2,355 of 355,193 player-game-snapshot tuples) — well under
+the 3% gate; residuals are formal-name variants of players not in that
+game's lineup (bench props with no slate row). De-vig: multiplicative
+two-sided normalization; Yes-only books deflated by the same player's
+mean two-sided booksum, discarded without a reference. Consensus =
+median across books. Output: 250,258 rows / 7,301 games ->
+`data/interim/market/implied.parquet`.
