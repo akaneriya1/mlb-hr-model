@@ -437,3 +437,79 @@ test rows, 491 features. Log: `data/train_stage7.log`.
   on val; the honest comparison is on frozen test in Stage 9 below.
 - Test rows were never touched during training (`_splits` excludes them;
   no test predictions exist yet).
+
+---
+
+## Stage 9 — frozen-test evaluation, 2024-2025 (2026-07-31 23:36)
+
+89,082 test rows, HR rate 0.1156. Full report:
+`data/reports/test_report.md` (+ reliability_test.png,
+permutation_importance.csv, test_summary.json). Predictions are the
+persisted model's raw scores passed through the validation-fit isotonic
+calibrator; nothing was fit on test.
+
+### Headline metrics (vs hr_binary)
+
+| model | log loss | Brier | AUC | ECE |
+|---|---|---|---|---|
+| **hrmodel (alpha=0.80, calibrated)** | **0.34857** | **0.10012** | **0.6315** | 0.0103 |
+| ablation alpha=1.0 | 0.34729 | 0.10010 | 0.6326 | - |
+| (a) base rate | 0.35827 | 0.10229 | 0.5000 | - |
+| (b) trailing-750-PA HR/PA | 0.35061 | 0.10069 | 0.6077 | - |
+| (c) HR/PA x expected PA ("sharp naive") | 0.34979 | 0.10055 | 0.6128 | - |
+| (d) prev-season HR rank | 0.35409 | 0.10137 | 0.5829 | - |
+
+- **Model beats baseline (c) on test log loss: YES** (0.34857 vs 0.34979,
+  -0.00122) — and beats all four baselines on log loss, Brier, and AUC.
+- **Blended label did NOT beat the alpha=1.0 ablation on test: NO** — the
+  ablation is better by 0.00128 log loss (0.34729 vs 0.34857) and +0.0011
+  AUC. Validation preferred alpha=0.80 by only 0.00005; that margin did
+  not generalize. Reported as-is per instruction; no re-selection was
+  performed (the "best" artifact remains the validation-selected
+  alpha=0.80, and the ablation artifact is persisted alongside).
+- **Chosen alpha: 0.80** (validation-selected).
+- **ECE (10 quantile bins): 0.01034** — marginally above the < 0.01
+  target (report marks it FAIL vs target; reliability plot is close to
+  the diagonal, largest gaps in the top decile).
+
+### Top-K daily hit rates (share of top-K picks that homered)
+
+| K | model | baseline (c) |
+|---|---|---|
+| 5 | **0.2587** | 0.2439 |
+| 10 | **0.2289** | 0.2136 |
+| 20 | **0.2071** | 0.1918 |
+
+**Model beats baseline (c) on top-20 daily hit rate: YES** (+1.5pp;
++1.5pp at top-5 and top-10 too).
+
+### Slices (details in test_report.md)
+
+AUC is stable across months (0.60-0.64), park buckets (Coors 0.626,
+top-5 HR parks 0.630, bottom-5 0.633), rookies 0.614 vs veterans 0.628,
+vs LHP 0.634 / vs RHP 0.631. No slice shows degenerate calibration or
+discrimination.
+
+### Top-20 features by permutation importance (test delta log loss)
+
+b_hr_per_pa_100, bh_sweet_spot_rate_100, pen_xwobacon_allowed_200_n,
+bh_pulled_barrel_rate_30, pg_velo_l3, bh_swstr_rate_750,
+b_sweet_spot_rate_400, bh_hard_hit_rate_30, bh_pulled_barrel_rate_400,
+b_xwobacon_prev, blended_xwobacon_allowed, starter_pa_share,
+bh_hr_per_pa_750, bh_barrel_rate_30, p_h_xhr_per_bbe_allowed_100,
+b_xhr_per_bbe_prev, bh_iso_250, p_h_fb_rate_allowed_1200_n,
+b_hard_hit_rate_30, p_h_fb_rate_allowed_100
+(deltas 0.00033 down to 0.00015 — individually small because 491
+correlated features share credit; by gain the model leans hardest on
+b_iso_750, b_xhr_per_bbe_400, expected_pa, b_avg_ev_400. Full tables in
+permutation_importance.csv / feature_importance_gain.csv.)
+
+### HARD STOP (Stage 9 complete)
+
+Success criteria met: beats baseline (c) on both test log loss and
+top-20 hit rate. Flagged for review: (1) the blended label lost to the
+pure-binary ablation on test — if preferred, promoting the ablation
+artifact is a one-line change, awaiting decision; (2) ECE 0.0103
+marginally misses the < 0.01 target. Per instruction: NO retraining
+through the present, NO `--final` live model, NO predict CLI runs until
+authorized.
