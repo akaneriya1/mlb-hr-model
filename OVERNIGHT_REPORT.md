@@ -739,3 +739,81 @@ Pitch-table sanity: swing rate 46-48%, whiff/pitch 10-11%, BBE ~17.5%,
 xhr coverage 99.99% of BBE, class mix fast/break/off = 58/29/13%, mean
 velo gap vs own fastball -4.5 mph, spin_axis null 9.2% (all of 2015 —
 Statcast added it in 2016).
+
+### Group A — stuff model: BUILT + validated (committed)
+
+Heads (11 physics features, no location/count/outcomes):
+- whiff head: OOF AUC 0.6529 (<=2022 cross-fit), 0.6394 on 2023 with
+  the FROZEN <=2022 model — location-free whiff prediction is real;
+  era decay modest (-0.014 AUC).
+- xhr head: per-pitch corr 0.077 OOF / 0.081 on 2023 — weak per pitch
+  as expected for release physics without location; usable as a
+  window-aggregated pitcher-quality index.
+Side-tables: 58 columns/season, all seasons. Values validated by hand:
+stuff-whiff index mean 0.247 (= league whiff/swing), stuff-xhr index
+mean 0.046 (= league HR/BBE), window count n=390 exact, shrinkage
+arithmetic reproduced to 4 decimals on a sampled starter.
+
+### Group B — embeddings: BUILT + audited (committed)
+
+k=64 clusters (fit on 2M-pitch <=2022 sample, frozen), per-season
+expanding-window artifacts 2016-2026 (train max date < season start for
+every season — asserted by the new test), SVD rank 16 stored with
+r in {4,8,16} selectable, 45 feature columns, thin share 11-17%.
+Semantic checks (train years only): first whiff latent correlates 0.855
+with trailing swstr750; first damage latent 0.741 with trailing
+HR/PA-750 and 0.110 with same-game hr_binary; latent-fit scalars track
+their parent latents through the pitcher profile. One CoW read-only
+assignment bug fixed on rebuild.
+
+### New test battery: 5/5 PASS (full battery 29/29)
+
+test_submodel_boundaries.py: metadata boundaries for stuff + kmeans +
+all 11 per-season embed artifacts; refit-and-compare of season 2020
+from raw physics (cluster assignments 100% reproduced; residual W
+matrix exact to 1e-10; X matrix exact to 0.0 at identical row order —
+the sorted-refit comparison uses atol=1e-6 vs a MEASURED 1.1e-8
+float32-summation-order effect on a 0.137-scale matrix, documented in
+the test); thin batters verified zero-latent + flagged. Existing tests
+untouched and green.
+
+### Ablation ladder — val 2023, pre-registered rule (HARD STOP #1)
+
+Full table in `data/reports/research_ablation.md` (+ .json, per-seed):
+
+| rung | n_feat | val logloss (sd) | val AUC | top-decile ECE | val-Q5 overshoot |
+|---|---|---|---|---|---|
+| base | 491 | 0.35997 (0.00009) | 0.6298 | 0.00678 | 0.0148 |
+| +C | 501 | 0.35999 (0.00002) | 0.6305 | 0.00535 | 0.0244 |
+| +C+A | 559 | 0.35983 (0.00011) | 0.6309 | 0.00431 | 0.0198 |
+| +C+A+B4 | 572 | 0.35991 (0.00006) | 0.6305 | 0.00655 | 0.0192 |
+| **+C+A+B8** | 580 | **0.35973 (0.00008)** | **0.6314** | 0.00543 | 0.0189 |
+| +C+A+B16 | 596 | 0.35988 (0.00004) | 0.6308 | 0.00435 | 0.0182 |
+| base+A | 549 | 0.36009 (0.00003) | 0.6299 | 0.00568 | **0.0080** |
+| base+B8 | 512 | 0.36010 (0.00003) | 0.6291 | 0.00479 | 0.0162 |
+
+Best embedding rank on val: r=8.
+
+**Decisions under the pre-registered rule (marginal vs previous
+surviving rung): C DROP (+0.00002), A DROP (+0.00012), B DROP
+(+0.00012). Final kept set: NONE.** Leave-one-out skipped (empty set).
+
+Observations reported as-is (rule outcome not overridden):
+1. The rule evaluates groups SEQUENTIALLY BY MARGINAL contribution;
+   each group alone is flat-to-slightly-negative. But the full stack
+   +C+A+B8 is the best rung at 0.35973 — a -0.00025 improvement over
+   base (~3x the seed sd 0.00008), +0.0016 AUC, better top-decile ECE
+   — and misses the pre-registered -0.0003 keep gate by 0.00005. The
+   groups appear to interact (C+A together beat base by more than the
+   sum of their marginals).
+2. base+A alone cuts the val-Q5 overshoot nearly in half (0.0148 ->
+   0.0080; T2's direction) at +0.00012 log loss — but the rule's
+   branch (b) requires no logloss regression, so it dropped.
+3. +C raises the Q5 overshoot on val (0.0244) — the era-drift/TTO
+   features make the model MORE aggressive in its top divergence
+   bucket; C is carrying AUC, not calibration.
+
+**HARD STOP #1: awaiting review before any ensembling.** Per the
+pre-registered protocol the surviving feature set is the base(491);
+the ensemble step, if authorized, would run on that set unless the
+gate decision is explicitly revisited.
