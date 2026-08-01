@@ -553,3 +553,28 @@ built slates 2016-2026: **446,670 rows, 491 features**.
   feature list + config hash + `train_data_end=2026-07-31`; OOF
   predictions kept at `data/models/hr_model/production_oof.parquet`.
 - Predict CLI resolution order is now production > live > best.
+
+---
+
+## Market phase (2026-08-01, authorized) — model stays market-blind
+
+Odds are benchmark/evaluation only; nothing feeds features or training.
+All code in `hrmodel/market/`; API key in gitignored `.env`.
+
+### Step 1 — pilot + cost verification (committed ac3d332)
+
+Odds API v4 historical endpoints, `batter_home_runs`, regions=us, two
+snapshots per game (morning = 14:00 park-local, capped at first pitch
+-60min for day games; closing = first pitch -5min). Pilot week
+2024-06-03..09: 91/91 games matched (after fixing the event-list
+snapshot to 15:00 UTC — a 05:00 UTC snapshot missed 19% of games because
+books list games during the US morning), measured **20.09 credits/game**
+all-in. Projection presented and approved: 716 dates / 8,626 games /
+~173k credits.
+
+### Step 2 — full backfill (May 2023 -> present): COMPLETE
+
+**716/716 dates stored, 0 empty, 0 failed** (manifest-resumable, retry
+pass unused), ~4.5 h wall, **170,680 credits actual** (vs 173.3k
+projected; 4,826,003 remaining). 3 games of 8,626 had no odds event
+(99.97% coverage). Raw store: `data/raw/odds/date=*.parquet`, 18 MB.
