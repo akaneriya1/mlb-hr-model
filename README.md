@@ -89,8 +89,16 @@ prefers `production/` over `live/` over `best/`.
 ### Daily
 
 ```bash
+uv run python -m hrmodel collect-odds                          # market layer (optional)
 uv run python -m hrmodel predict --date YYYY-MM-DD --refresh
 ```
+
+`collect-odds` (run before predict for market columns) catches the odds
+archive up through yesterday and takes a live `batter_home_runs` snapshot
+for today (~1 credit/game live, ~20/game for archive catch-up). The
+predict CSV then carries `market_implied`, `market_edge`, best Yes/No
+prices + books, and stdout adds both edge tables (model-above-market and
+market-overpriced/fade). The model itself never sees market data.
 
 Writes `predictions/YYYY-MM-DD.csv` ranked by `p_hr` and prints the top 25.
 `--refresh` (always use it for real picks) incrementally pulls Statcast

@@ -610,3 +610,25 @@ at 2/4/6pp edge thresholds betting best morning price; honest
 best-vs-best CLV is small (+0.2-0.3pp, positive 37-42%) — the naive
 consensus-basis CLV (90% positive) is a best-vs-median artifact, both
 reported. HARD STOP before step 5 (daily collector) per instruction.
+
+### Step 5 — daily collector + predict edges (2026-08-01, after review)
+
+Additions per review: (1) No-side (Under 0.5) prices stored and surfaced
+per book throughout (raw archive already had them; devig output now
+carries n_books_no / no_best_price / no_best_book); (2) bootstrap 95%
+CIs (2,000 resamples) on every ROI/CLV figure — **all ROI CIs include
+zero** (e.g. +11.4% at 6pp is [-2.6%, +26.2%] on 950 bets): the backtest
+ROI is not statistically significant, only the small CLV means are
+tightly bounded; (3) predict edge tables in both directions (value-on-Yes
+and market-overpriced fade with best No price).
+
+`collect-odds` CLI = archive catch-up through yesterday (historical
+endpoints, manifest-resumable) + live snapshot for today (live endpoints,
+1 credit/game) de-vigged with a measured fallback overround (live boards
+are Yes-only until near game time; the two-sided rule would discard
+everything, so live-only de-vig imputes the recent archive's median
+booksum — historical builds keep the strict rule). First run succeeded:
+0 dates to catch up, 272 live rows for 2026-08-01, 15 credits, 0.37%
+unmatched; predict CLI joined 247/270 rows and rendered both edge
+tables. Live snapshots are NOT written into the historical archive —
+tomorrow's catch-up stores today's exact morning/closing snapshots.

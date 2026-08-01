@@ -68,6 +68,22 @@ def _payout(price: float) -> float:
     return price / 100.0 if price > 0 else 100.0 / abs(price)
 
 
+def _boot_ci(values: np.ndarray, n_boot: int = 2000,
+             seed: int = config.RANDOM_SEED) -> tuple[float, float]:
+    """Bootstrap 95% CI of the mean (resample rows with replacement)."""
+    v = np.asarray(values, float)
+    v = v[~np.isnan(v)]
+    if len(v) == 0:
+        return (np.nan, np.nan)
+    rng = np.random.RandomState(seed)
+    means = rng.choice(v, size=(n_boot, len(v)), replace=True).mean(axis=1)
+    return (float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5)))
+
+
+def _fmt_ci(lo: float, hi: float) -> str:
+    return "n/a" if np.isnan(lo) else f"[{lo:+.4f}, {hi:+.4f}]"
+
+
 def load_joined() -> tuple[pd.DataFrame, dict]:
     df = load_slate()
     te = df[df["season"].isin(config.TEST_SEASONS)].copy()
@@ -133,9 +149,12 @@ def simulate(j: pd.DataFrame, thresholds=(0.02, 0.04, 0.06)) -> pd.DataFrame:
             rows.append({
                 "snapshot": "morning", "threshold": x, "n_bets": len(bets),
                 "win_rate": float(win.mean()), "roi": float(profit.mean()),
+                "roi_ci95": _fmt_ci(*_boot_ci(profit)),
                 "clv_mean": float(clv.mean()),
+                "clv_ci95": _fmt_ci(*_boot_ci(clv.to_numpy())),
                 "clv_positive_share": float((clv > 0).mean()),
                 "clv_bestvbest_mean": float(clv_bb.mean()),
+                "clv_bvb_ci95": _fmt_ci(*_boot_ci(clv_bb.to_numpy())),
                 "clv_bestvbest_pos": float((clv_bb > 0).mean()),
             })
         c = j.dropna(subset=["best_price_closing", "best_price_implied_closing"])
@@ -147,8 +166,11 @@ def simulate(j: pd.DataFrame, thresholds=(0.02, 0.04, 0.06)) -> pd.DataFrame:
                 "snapshot": "closing (reference)", "threshold": x,
                 "n_bets": len(cbets), "win_rate": float(win.mean()),
                 "roi": float(profit.mean()),
-                "clv_mean": np.nan, "clv_positive_share": np.nan,
-                "clv_bestvbest_mean": np.nan, "clv_bestvbest_pos": np.nan,
+                "roi_ci95": _fmt_ci(*_boot_ci(profit)),
+                "clv_mean": np.nan, "clv_ci95": "n/a",
+                "clv_positive_share": np.nan,
+                "clv_bestvbest_mean": np.nan, "clv_bvb_ci95": "n/a",
+                "clv_bestvbest_pos": np.nan,
             })
     return pd.DataFrame(rows)
 
@@ -202,7 +224,8 @@ def evaluate() -> dict:
         "the price taken. CAUTION: taken price is the best of ~9 books while",
         "the consensus is a median, so this skews positive by construction.",
         "clv_bestvbest = best closing price minus best morning price implied —",
-        "same basis on both sides; this is the honest line-movement signal.\n",
+        "same basis on both sides; this is the honest line-movement signal.",
+        "All ROI/CLV means carry bootstrap 95% CIs (2,000 resamples of bets).\n",
         sim.round(4).to_markdown(index=False),
         "\n## (e) Coverage\n",
         f"- test rows: {coverage['test_rows']:,}",

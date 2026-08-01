@@ -46,6 +46,15 @@ def train(final: bool = typer.Option(False, "--final"),
     _train(final=final, quick=quick)
 
 
+@app.command("collect-odds")
+def collect_odds(date: str = typer.Option(None, "--date")) -> None:
+    """Daily market collector: archive catch-up through yesterday + live
+    snapshot for today (model stays market-blind)."""
+    from hrmodel.market.daily_collect import collect
+
+    collect(date)
+
+
 @app.command("retrain-production")
 def retrain_production() -> None:
     """Weekly production retrain: alpha=1.0 on all built slate data,

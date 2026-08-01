@@ -267,6 +267,50 @@ def _climatology_fill(out: pd.DataFrame) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
+# Market join (benchmark layer; never feeds features)
+# ---------------------------------------------------------------------------
+MARKET_COLS = ["market_implied", "market_edge", "market_best_price",
+               "market_best_book", "market_n_books", "market_no_best_price",
+               "market_no_best_book", "market_snapshot"]
+
+
+def _join_market(feats_df: pd.DataFrame, date: str) -> pd.DataFrame:
+    from hrmodel.market.daily_collect import live_path
+    from hrmodel.market.devig import OUT_PATH as IMPLIED_PATH
+
+    imp = None
+    if live_path(date).exists():
+        imp = pd.read_parquet(live_path(date))
+    elif IMPLIED_PATH.exists():
+        arch = pd.read_parquet(IMPLIED_PATH)
+        arch = arch[arch["official_date"] == date]
+        if not arch.empty:
+            # prefer closing, fall back to morning per (game, batter)
+            arch = (arch.sort_values("snapshot")   # closing < live < morning
+                    .drop_duplicates(["game_pk", "batter_id"], keep="first"))
+            imp = arch
+    if imp is None or imp.empty:
+        for c in MARKET_COLS:
+            feats_df[c] = np.nan
+        return feats_df
+
+    for c in ("n_books_no", "no_best_price", "no_best_book"):
+        if c not in imp.columns:
+            imp[c] = np.nan
+    m = imp.rename(columns={
+        "batter_id": "batter", "implied_prob": "market_implied",
+        "best_price": "market_best_price", "best_book": "market_best_book",
+        "n_books": "market_n_books", "no_best_price": "market_no_best_price",
+        "no_best_book": "market_no_best_book", "snapshot": "market_snapshot",
+    })[["game_pk", "batter", "market_implied", "market_best_price",
+        "market_best_book", "market_n_books", "market_no_best_price",
+        "market_no_best_book", "market_snapshot"]]
+    feats_df = feats_df.merge(m, on=["game_pk", "batter"], how="left")
+    feats_df["market_edge"] = feats_df["p_hr"] - feats_df["market_implied"]
+    return feats_df
+
+
+# ---------------------------------------------------------------------------
 # Main entry
 # ---------------------------------------------------------------------------
 def predict_date(date: str, refresh: bool = False,
@@ -341,6 +385,11 @@ def predict_date(date: str, refresh: bool = False,
     feats_df["sleeper_rank"] = feats_df.loc[eligible, "lift"].rank(
         ascending=False, method="first")
 
+    # market join (evaluation/benchmark layer only — the model is
+    # market-blind): live snapshot from the daily collector if present,
+    # else the historical archive (closing, else morning) for past dates
+    feats_df = _join_market(feats_df, date)
+
     # starter name lookup for output
     import statsapi
     starter_ids = feats_df["starter_id"].dropna().astype(int).unique().tolist()
@@ -357,8 +406,8 @@ def predict_date(date: str, refresh: bool = False,
     feats_df = feats_df.merge(parks, on="venue_id", how="left")
 
     out_cols = ["batter_name", "team", "opponent", "starter_name", "park",
-                "p_hr", "p_baseline", "lift", "sleeper_rank", "lineup_slot",
-                "b_side", "starter_hand", "platoon_adv",
+                "p_hr", "p_baseline", "lift", "sleeper_rank"] + MARKET_COLS + [
+                "lineup_slot", "b_side", "starter_hand", "platoon_adv",
                 "lineup_projected", "starter_known", "top_factors"]
     result = (feats_df[out_cols + ["reason"]].sort_values("p_hr", ascending=False)
               .reset_index(drop=True))
@@ -381,6 +430,29 @@ def predict_date(date: str, refresh: bool = False,
         sleepers[c] = sleepers[c].round(4)
     print(f"\nTop 10 sleepers (elevated vs their baseline; p_hr >= {min_prob}):\n")
     print(sleepers.to_string(index=False) if len(sleepers) else "(none above floor)")
+
+    # market edge tables — benchmark layer, separate from the model-only
+    # tables above; the model never sees market data
+    mk = result.dropna(subset=["market_edge"])
+    if mk.empty:
+        print("\n[market] no odds joined for this date "
+              "(run `python -m hrmodel collect-odds` first for live edges)")
+    else:
+        snap = mk["market_snapshot"].mode().iat[0]
+        print(f"\n--- MARKET COMPARISON (snapshot: {snap}; "
+              f"{len(mk)} rows joined; model is market-blind) ---")
+        up = mk.nlargest(10, "market_edge")[
+            ["batter_name", "team", "p_hr", "market_implied", "market_edge",
+             "market_best_price", "market_best_book"]].copy()
+        print("\nTop 10 edges vs market (model ABOVE market — value on Yes):\n")
+        print(up.round(4).to_string(index=False))
+        down = mk.nsmallest(10, "market_edge")[
+            ["batter_name", "team", "p_hr", "market_implied", "market_edge",
+             "market_no_best_price", "market_no_best_book"]].copy()
+        print("\nTop 10 market-overpriced (model BELOW market — fade side, "
+              "best No price shown):\n")
+        print(down.round(4).to_string(index=False))
+
     print(f"\nwrote {out_path} ({len(result)} batters)")
     return out_path
 

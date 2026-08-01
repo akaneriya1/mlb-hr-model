@@ -35,6 +35,10 @@ Methodological choices (each deliberate, in processing order)
    of de-vigged quotes), best_price (highest American Yes price = best
    payout available), best_book, and the raw implied probability of the
    best price (vigged — what a bettor actually pays).
+6. **No side.** Wherever any book posts Under 0.5 (the fade side):
+   n_books_no, no_best_price (best American payout on No), no_best_book,
+   no_best_price_implied — kept vigged, per book, so the fade is
+   measurable without assuming the Yes-side de-vig applies.
 
 Output: ``data/interim/market/implied.parquet`` with one row per
 (batter, game_pk, snapshot).
@@ -179,13 +183,21 @@ def map_names(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return df[df["batter_id"].notna()].copy(), stats
 
 
-def devig(df: pd.DataFrame) -> pd.DataFrame:
+def devig(df: pd.DataFrame, fallback_booksum: float | None = None) -> pd.DataFrame:
+    """``fallback_booksum``: overround applied to Yes-only quotes when NO
+    two-sided reference exists for the player (live boards are often
+    Yes-only until near game time). Historical builds pass None — the
+    strict discard rule stands; the live collector passes a median
+    booksum measured from the recent archive."""
     df["p_raw"] = american_to_prob(df["price"])
     key = ["game_pk", "snapshot", "batter_id", "book"]
     wide = (df.pivot_table(index=key, columns="side", values=["p_raw", "price"],
                            aggfunc="first").reset_index())
     wide.columns = ["_".join(c).rstrip("_") for c in wide.columns]
-    y, n = wide.get("p_raw_Over"), wide.get("p_raw_Under")
+    for c in ("p_raw_Over", "p_raw_Under", "price_Over", "price_Under"):
+        if c not in wide.columns:
+            wide[c] = np.nan
+    y, n = wide["p_raw_Over"], wide["p_raw_Under"]
     wide["booksum"] = y + n
     wide["p_devig"] = np.where(wide["booksum"].notna(), y / wide["booksum"], np.nan)
 
@@ -193,6 +205,8 @@ def devig(df: pd.DataFrame) -> pd.DataFrame:
     ref = (wide.groupby(["game_pk", "snapshot", "batter_id"])["booksum"]
            .mean().rename("ref_booksum").reset_index())
     wide = wide.merge(ref, on=["game_pk", "snapshot", "batter_id"], how="left")
+    if fallback_booksum is not None:
+        wide["ref_booksum"] = wide["ref_booksum"].fillna(fallback_booksum)
     yes_only = wide["p_devig"].isna() & wide["p_raw_Over"].notna()
     wide.loc[yes_only & wide["ref_booksum"].notna(), "p_devig"] = (
         wide["p_raw_Over"] / wide["ref_booksum"])
@@ -207,6 +221,29 @@ def devig(df: pd.DataFrame) -> pd.DataFrame:
                                    "p_raw_Over"]].rename(
         columns={"book": "best_book", "p_raw_Over": "best_price_implied"})
     out = out.merge(best, on=["game_pk", "snapshot", "batter_id"], how="left")
+
+    # No (Under 0.5) side, wherever any book posts it — the fade side.
+    # best No price = highest American payout on Under; n_books_no counts
+    # books quoting the No side at all.
+    has_no = wide[wide["p_raw_Under"].notna()]
+    if len(has_no):
+        gno = has_no.groupby(["game_pk", "snapshot", "batter_id"])
+        no_agg = gno.agg(n_books_no=("p_raw_Under", "size"),
+                         no_best_price=("price_Under", "max")).reset_index()
+        nidx = gno["price_Under"].idxmax()
+        no_best = has_no.loc[nidx.dropna(), [
+            "game_pk", "snapshot", "batter_id", "book", "p_raw_Under"]].rename(
+            columns={"book": "no_best_book",
+                     "p_raw_Under": "no_best_price_implied"})
+        out = (out.merge(no_agg, on=["game_pk", "snapshot", "batter_id"],
+                         how="left")
+                  .merge(no_best, on=["game_pk", "snapshot", "batter_id"],
+                         how="left"))
+    else:
+        out["n_books_no"] = 0
+        out["no_best_price"] = np.nan
+        out["no_best_book"] = None
+        out["no_best_price_implied"] = np.nan
     meta = df.drop_duplicates(["game_pk", "snapshot", "batter_id"])[
         ["game_pk", "snapshot", "batter_id", "official_date"]]
     return out.merge(meta, on=["game_pk", "snapshot", "batter_id"], how="left")
