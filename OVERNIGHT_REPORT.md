@@ -406,3 +406,34 @@ Stage 7 main-model training NOT started, per instruction. Awaiting review
 of checkpoints (a)-(d). State: raw data complete (one recent day pending
 Savant posting, will land on next --update); PA/xHR/feature
 store/slates all built post-fixes; all tests green.
+
+---
+
+## Stage 7 — main-model training (2026-07-31 23:28, authorized)
+
+Note: the spec file `hr_model_claude_code_prompt.md` was not found in the
+repo root, anywhere on disk, or in git history at Stage 7 start; the spec
+requirements as encoded in `train.py`/`evaluate.py` (and restated in the
+authorization message) were followed exactly. Nothing upstream of training
+and no test files were modified.
+
+Full run per spec: 40-config random search at alpha=0.65 on train<=2022,
+early stopping and model selection scored against `hr_binary` on 2023
+validation; alpha grid {1.0, 0.8, 0.65, 0.5, 0.35} jointly tuned on the
+top-3 configs (55 fits total, 36 min); isotonic calibration fit on 2023
+validation predictions vs hr_binary. 283,464 train / 44,478 val / 89,082
+test rows, 491 features. Log: `data/train_stage7.log`.
+
+- **Selected: alpha=0.80**, val logloss **0.35991**, val AUC 0.6303,
+  best_iter 563, cfg {num_leaves 31, min_data_in_leaf 2000, lr 0.02,
+  feature_fraction 1.0, bagging_fraction 0.7, lambda_l2 5.0},
+  config_hash `4fa1e46dd644` -> `data/models/hr_model/best/`
+  (model + calibrator + feature list + meta persisted together).
+- **Ablation alpha=1.0** (same tuning budget; best pure-binary result):
+  val logloss 0.35996, val AUC 0.6302, best_iter 309, config_hash
+  `97a4a8501759` -> `data/models/hr_model/ablation_alpha1/`.
+- Alpha ordering on validation: 0.80 (0.35991) < 1.00 (0.35996) < 0.65
+  (0.36007) < 0.50 (0.36021) < 0.35 (0.36058) — the blend helps modestly
+  on val; the honest comparison is on frozen test in Stage 9 below.
+- Test rows were never touched during training (`_splits` excludes them;
+  no test predictions exist yet).
