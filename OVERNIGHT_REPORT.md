@@ -591,3 +591,22 @@ two-sided normalization; Yes-only books deflated by the same player's
 mean two-sided booksum, discarded without a reference. Consensus =
 median across books. Output: 250,258 rows / 7,301 games ->
 `data/interim/market/implied.parquet`.
+
+### Step 4 — scorecard on frozen test: COMPLETE (report:
+`data/reports/market_report.md`)
+
+Joined subset 79,226 of 89,082 test rows (88.9%); closing coverage
+97.2%, morning 89.2%. Headlines: **model log loss 0.35550 vs closing
+market 0.35793, morning 0.35799** — the market-blind model beats the
+de-vigged closing consensus on log loss and Brier on its own; 50/50
+blend wins AUC (0.6317 vs 0.6282). Interpretation: de-vigged Yes
+consensus is systematically HIGH vs realized (longshot-side shading
+survives multiplicative de-vig) — market probabilities are prices, not
+calibrated forecasts. Divergence quintiles: the model decisively wins
+its downside disagreements (Q1 model<<market: realized 0.084 vs market
+0.123, model 0.077) while the market modestly wins the upside (Q5).
+Flat-stake backtest (no execution assumptions): ROI +2.8%/+4.8%/+11.4%
+at 2/4/6pp edge thresholds betting best morning price; honest
+best-vs-best CLV is small (+0.2-0.3pp, positive 37-42%) — the naive
+consensus-basis CLV (90% positive) is a best-vs-median artifact, both
+reported. HARD STOP before step 5 (daily collector) per instruction.
