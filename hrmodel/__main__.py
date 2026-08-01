@@ -64,12 +64,14 @@ def evaluate() -> None:
 
 @app.command()
 def predict(date: str = typer.Option(None, "--date"),
-            refresh: bool = typer.Option(False, "--refresh")) -> None:
+            refresh: bool = typer.Option(False, "--refresh"),
+            min_prob: float = typer.Option(0.08, "--min-prob")) -> None:
     import datetime as dt
 
     from hrmodel.model.predict import predict_date
 
-    predict_date(date or dt.date.today().isoformat(), refresh=refresh)
+    predict_date(date or dt.date.today().isoformat(), refresh=refresh,
+                 min_prob=min_prob)
 
 
 if __name__ == "__main__":

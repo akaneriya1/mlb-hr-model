@@ -270,7 +270,8 @@ def _climatology_fill(out: pd.DataFrame) -> pd.DataFrame:
 # Main entry
 # ---------------------------------------------------------------------------
 def predict_date(date: str, refresh: bool = False,
-                 model_subdir: str | None = None) -> Path:
+                 model_subdir: str | None = None,
+                 min_prob: float = 0.08) -> Path:
     if refresh:
         refresh_data()
     games, posted = fetch_day(date)
@@ -321,6 +322,24 @@ def predict_date(date: str, refresh: bool = False,
         "; ".join(f"{names[j]}={contrib[i, j]:+.3f}" for j in order[i])
         for i in range(len(feats_df))
     ]
+    feats_df["reason"] = [
+        "; ".join(f"{names[j]}={contrib[i, j]:+.3f}" for j in order[i, :3])
+        for i in range(len(feats_df))
+    ]
+
+    # sleeper/value ranking: model lift over baseline (c) from evaluate.py —
+    # shrunk trailing-750-PA HR/PA aggregated over expected PA. Fallbacks
+    # mirror evaluate.py's train-year constants (league HR rate ~0.116,
+    # mean PA/game ~4.3) for the rare rows missing the as-of features.
+    hr_pa = feats_df["b_hr_per_pa_750"].fillna(0.116 / 4.2).to_numpy()
+    epa = feats_df["expected_pa"].fillna(4.3).to_numpy()
+    feats_df["p_baseline"] = 1 - (1 - hr_pa) ** epa
+    pm = np.clip(feats_df["p_hr"].to_numpy(), 0.005, 0.6)
+    pb = np.clip(feats_df["p_baseline"].to_numpy(), 0.005, 0.6)
+    feats_df["lift"] = np.log(pm / (1 - pm)) - np.log(pb / (1 - pb))
+    eligible = feats_df["p_hr"] >= min_prob
+    feats_df["sleeper_rank"] = feats_df.loc[eligible, "lift"].rank(
+        ascending=False, method="first")
 
     # starter name lookup for output
     import statsapi
@@ -338,19 +357,30 @@ def predict_date(date: str, refresh: bool = False,
     feats_df = feats_df.merge(parks, on="venue_id", how="left")
 
     out_cols = ["batter_name", "team", "opponent", "starter_name", "park",
-                "p_hr", "lineup_slot", "b_side", "starter_hand", "platoon_adv",
+                "p_hr", "p_baseline", "lift", "sleeper_rank", "lineup_slot",
+                "b_side", "starter_hand", "platoon_adv",
                 "lineup_projected", "starter_known", "top_factors"]
-    result = (feats_df[out_cols].sort_values("p_hr", ascending=False)
+    result = (feats_df[out_cols + ["reason"]].sort_values("p_hr", ascending=False)
               .reset_index(drop=True))
     config.PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = config.PREDICTIONS_DIR / f"{date}.csv"
-    result.to_csv(out_path, index=False)
+    result[out_cols].to_csv(out_path, index=False)
 
     top25 = result.head(25)[["batter_name", "team", "opponent", "starter_name",
                              "park", "p_hr", "lineup_projected"]].copy()
     top25["p_hr"] = top25["p_hr"].round(4)
     print(f"\nTop 25 HR probabilities for {date} (model: {subdir}):\n")
     print(top25.to_string(index=True))
+
+    sleepers = (result.iloc[10:]  # exclude the overall top 10
+                .dropna(subset=["sleeper_rank"])
+                .sort_values("sleeper_rank").head(10)
+                [["batter_name", "team", "starter_name", "p_hr", "p_baseline",
+                  "lift", "reason"]].copy())
+    for c in ("p_hr", "p_baseline", "lift"):
+        sleepers[c] = sleepers[c].round(4)
+    print(f"\nTop 10 sleepers (elevated vs their baseline; p_hr >= {min_prob}):\n")
+    print(sleepers.to_string(index=False) if len(sleepers) else "(none above floor)")
     print(f"\nwrote {out_path} ({len(result)} batters)")
     return out_path
 
@@ -359,11 +389,13 @@ def predict_date(date: str, refresh: bool = False,
 def main(
     date: str = typer.Option(None, "--date", help="YYYY-MM-DD (default today)"),
     refresh: bool = typer.Option(False, "--refresh"),
-    model_subdir: str = typer.Option(None, "--model", help="best | ablation_alpha1 | live"),
+    model_subdir: str = typer.Option(None, "--model", help="production | best | ablation_alpha1 | live"),
+    min_prob: float = typer.Option(0.08, "--min-prob",
+                                   help="p_hr floor for the sleeper ranking"),
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     predict_date(date or dt.date.today().isoformat(), refresh=refresh,
-                 model_subdir=model_subdir)
+                 model_subdir=model_subdir, min_prob=min_prob)
 
 
 if __name__ == "__main__":
