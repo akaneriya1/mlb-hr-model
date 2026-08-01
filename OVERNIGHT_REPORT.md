@@ -513,3 +513,43 @@ artifact is a one-line change, awaiting decision; (2) ECE 0.0103
 marginally misses the < 0.01 target. Per instruction: NO retraining
 through the present, NO `--final` live model, NO predict CLI runs until
 authorized.
+
+---
+
+## Stage 10 — production deployment (2026-08-01, authorized after review)
+
+### Decision: alpha=1.0 promoted to production
+
+Validation preferred alpha=0.80 over alpha=1.0 by only 0.00005 log loss —
+noise, not evidence. With no real validation support for the blend, the
+simpler pure-binary label is the principled default, and the frozen test
+independently confirmed it (ablation better by 0.00128 test log loss).
+Production therefore uses the alpha=1.0 ablation's tuned hyperparameters
+(config_hash `97a4a8501759`: num_leaves 31, min_data_in_leaf 1000,
+lr 0.02, feature_fraction 0.65, bagging_fraction 0.7, lambda_l2 1.0).
+
+### Production training (`retrain-production` CLI, now a first-class command)
+
+Data refreshed through the most recent completed date first (statcast
+update, 2026 schedule/PA rebuild, new-BBE xHR scoring, event caches, 2026
+slate rebuild -> 29,646 rows through **2026-07-31**). Trained on all
+built slates 2016-2026: **446,670 rows, 491 features**.
+
+- Boosting rounds scaled proportionally from the ablation's early stop:
+  309 iters at 283,464 rows -> 487 at 446,670 (389-390 per fold fit).
+- **Calibration by 5-fold temporal-block cross-fitting**: contiguous
+  date blocks (~89k rows each, no date straddles folds); each fold scored
+  by a model fit on the other four; isotonic calibrator fit on the pooled
+  OOF predictions vs hr_binary; final model trained on 100% of rows and
+  paired with that calibrator.
+- Pooled OOF: logloss 0.35213, AUC 0.6420.
+- **Honest OOF ECE (leave-one-fold-out cross-fit calibrators — the
+  in-sample number is ~0 by construction and is not reported):
+  overall 0.00163, top decile 0.00297** (raw uncalibrated: 0.00158 /
+  0.00186). Both far inside the < 0.01 target that Stage 9's
+  validation-fit calibrator marginally missed; the top decile — where
+  daily picks come from — is the number that was specifically at risk.
+- Persisted to `data/models/hr_model/production/`: model + calibrator +
+  feature list + config hash + `train_data_end=2026-07-31`; OOF
+  predictions kept at `data/models/hr_model/production_oof.parquet`.
+- Predict CLI resolution order is now production > live > best.

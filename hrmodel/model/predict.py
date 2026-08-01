@@ -299,7 +299,12 @@ def predict_date(date: str, refresh: bool = False,
         weather_fn=lambda g: forecast_weather(g))
     feats_df = feats_df.merge(flags, on=["game_pk", "batter"], how="left")
 
-    subdir = model_subdir or ("live" if (config.MODELS_DIR / "hr_model" / "live" / "model.txt").exists() else "best")
+    if model_subdir:
+        subdir = model_subdir
+    else:
+        subdir = next((s for s in ("production", "live", "best")
+                       if (config.MODELS_DIR / "hr_model" / s / "model.txt").exists()),
+                      "best")
     from hrmodel.model.train import load_model
     model, iso, feat_cols, meta = load_model(subdir)
     for c in feat_cols:

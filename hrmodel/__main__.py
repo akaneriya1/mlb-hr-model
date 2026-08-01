@@ -46,6 +46,15 @@ def train(final: bool = typer.Option(False, "--final"),
     _train(final=final, quick=quick)
 
 
+@app.command("retrain-production")
+def retrain_production() -> None:
+    """Weekly production retrain: alpha=1.0 on all built slate data,
+    isotonic calibration cross-fit on 5 temporal folds."""
+    from hrmodel.model.production import retrain_production as _retrain
+
+    _retrain()
+
+
 @app.command()
 def evaluate() -> None:
     from hrmodel.model.evaluate import evaluate as _evaluate
