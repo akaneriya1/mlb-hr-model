@@ -712,3 +712,30 @@ ECE/overshoot computed on RAW (uncalibrated) val predictions —
 calibrating on val and measuring ECE on val would be circular; rung
 comparisons stay apples-to-apples. HARD STOP for review after the
 ladder, before any ensembling.
+
+### Group C — extras: BUILT + validated (committed)
+
+All 11 seasons in seconds. External-validity checks: Coors mean air
+density 0.991 vs 1.172 kg/m^3 elsewhere; density anti-correlates with
+temperature (-0.60); tto_2plus mean declines 1.65 (2016) -> ~1.35
+(2021+), reproducing the league's shift to shorter starts; trailing
+league HR/BBE 3.0-5.5% seasonal swing. Zero nulls; (batter, game_pk)
+key unique.
+
+### Incident log — pitch extraction (4 kills, root cause found, fixed)
+
+Attempt 1 (DuckDB -> pandas materialization of 8.9M rows) and attempts
+2-4 (pure-DuckDB COPY) all died without traceback. Working hypotheses
+(OOM; machine-wide memory pressure) were WRONG. Root cause, isolated by
+timing probes: the xHR join's ON clause contained a non-equi filter
+(``AND p.description = 'hit_into_play'``), which degenerated DuckDB's
+hash join into a nested-loop join — measured 2,440 s for ONE season vs
+0.2 s for the equi-join + CASE reformulation. The long-running processes
+were then reaped before ever finishing. After the one-line join fix the
+FULL 12-season extraction (8,002,416 pitches) completed in **10 s**.
+Nothing was weakened; the fix is a query-plan reformulation with
+identical semantics (xhr attaches only to the contact pitch either way).
+Pitch-table sanity: swing rate 46-48%, whiff/pitch 10-11%, BBE ~17.5%,
+xhr coverage 99.99% of BBE, class mix fast/break/off = 58/29/13%, mean
+velo gap vs own fastball -4.5 mph, spin_axis null 9.2% (all of 2015 —
+Statcast added it in 2016).

@@ -186,7 +186,8 @@ def _build_pitch_parquet() -> None:
                (p.description IN ('swinging_strike','swinging_strike_blocked'))
                    AS is_whiff,
                (p.description = 'hit_into_play') AS is_bbe,
-               x.xhr::FLOAT AS xhr,
+               (CASE WHEN p.description = 'hit_into_play'
+                     THEN x.xhr END)::FLOAT AS xhr,
                p.release_speed::FLOAT AS release_speed,
                p.release_spin_rate::FLOAT AS release_spin_rate,
                (CASE WHEN p.p_throws = 'L' THEN -p.pfx_x ELSE p.pfx_x END)::FLOAT
@@ -203,9 +204,12 @@ def _build_pitch_parquet() -> None:
                    - f.prior_fb_pfx_x)::FLOAT AS fb_pfx_x_gap,
                (p.pfx_z - f.prior_fb_pfx_z)::FLOAT AS fb_pfx_z_gap
         FROM read_parquet({globs}, union_by_name=true) p
-        LEFT JOIN read_parquet('{xhr_path}') x
+        -- plain equi-join (a filter inside this ON clause degenerates to a
+        -- nested-loop join: 2440s/season vs 0.2s); the CASE above keeps xhr
+        -- only on the contact pitch
+        LEFT JOIN (SELECT game_pk, at_bat_number, xhr
+                   FROM read_parquet('{xhr_path}')) x
           ON p.game_pk = x.game_pk AND p.at_bat_number = x.at_bat_number
-          AND p.description = 'hit_into_play'
         LEFT JOIN fb_prior f
           ON p.pitcher = f.pitcher AND p.game_pk = f.game_pk
         WHERE p.game_type IN ('R','F','D','L','W')
