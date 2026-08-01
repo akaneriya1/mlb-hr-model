@@ -78,6 +78,79 @@ Daily inference with a warm feature store runs in well under 5 minutes:
 `predictions/YYYY-MM-DD.csv` ranked by `p_hr` with per-row top-5 feature
 contributions and flags (`lineup_projected`, `starter_known`).
 
+## Operations runbook (production)
+
+The production model is `data/models/hr_model/production/`: **alpha=1.0**
+(pure `hr_binary` label) with the tuned ablation hyperparameters, retrained
+on all built slate seasons, calibrated by isotonic regression fit on pooled
+5-fold temporal-block out-of-fold predictions. The predict CLI automatically
+prefers `production/` over `live/` over `best/`.
+
+### Daily
+
+```bash
+uv run python -m hrmodel predict --date YYYY-MM-DD --refresh
+```
+
+Writes `predictions/YYYY-MM-DD.csv` ranked by `p_hr` and prints the top 25.
+`--refresh` (always use it for real picks) incrementally pulls Statcast
+through yesterday, rebuilds the current season's schedule + PA table, scores
+new batted balls with the persisted xHR model, and force-rebuilds the event
+caches — so every feature reflects games through yesterday. Without
+`--refresh` the features are as stale as the last refresh. Budget 1-3h for
+a refresh (the monthly zone/arsenal cell-table rebuild dominates; the pull
+itself is minutes). Run it after lineups start posting (~3-4h before first
+pitch) for the fewest `lineup_projected` rows; running earlier is fine,
+projected lineups are flagged per row — a same-day re-run without
+`--refresh` re-scores in minutes once lineups post.
+
+### Weekly retrain
+
+```bash
+uv run python -m hrmodel predict --date YYYY-MM-DD --refresh  # or any refresh
+uv run python -m hrmodel.build.slate                          # rebuild current-season slate
+uv run python -m hrmodel retrain-production
+```
+
+`retrain-production` redoes the production procedure end to end: loads all
+built slates, refits the 5 temporal-fold cross-fit calibrator, retrains on
+100% of rows with `best_iter` scaled proportionally to the row count, and
+overwrites `production/` (model + calibrator + feature list + config hash +
+`train_data_end` in `meta.json`). Check the logged pooled OOF ECE (overall
+and top-decile) after each retrain; drift above ~0.015 overall warrants
+investigation before trusting the new artifact.
+
+### Hyperparameter re-tune (once or twice a season)
+
+The weekly retrain reuses frozen hyperparameters. Once or twice a season
+(e.g. All-Star break and season end), re-tune by temporarily holding out the
+most recent full-ish season: set `TRAIN_END_SEASON`/`VAL_SEASON` in
+`config.py` so validation is the most recent season, run
+`uv run python -m hrmodel train`, compare the new ablation-alpha=1.0 val log
+loss against the current production params refit on the same split, adopt
+the winner's params in `ablation_alpha1/` (that's where `retrain-production`
+reads them), restore the config splits, and run `retrain-production`.
+
+### If predictions look wrong
+
+1. **Ran with `--refresh`?** Stale features are the most common cause.
+2. **Check the flags:** many `lineup_projected=1` / `starter_known=0` rows
+   mean lineups/probables weren't posted yet — probabilities are legitimate
+   but based on projections; re-run closer to game time.
+3. **Check the refresh log:** Savant posts yesterday's data with lag; if the
+   incremental pull stored 0 rows for yesterday, features silently exclude
+   it (safe, but explains "yesterday's HR isn't reflected").
+4. **Sanity-scan the CSV:** probabilities should sit roughly in 0.02-0.35
+   and sum to roughly the historical daily count of players with an HR
+   (~2.1 per game slate-wide, i.e. ~0.116 x rows); the top of the board
+   should be established power bats in favorable parks/matchups.
+5. **Artifact mismatch:** `production/meta.json` `train_data_end` should be
+   recent; a `RuntimeError` about feature columns from `retrain-production`
+   means the slate schema changed since tuning — re-tune before promoting.
+6. **Escalate:** `uv run pytest` (leakage battery) and re-run
+   `uv run python -m hrmodel evaluate` against the frozen 2024-25 test to
+   confirm the pipeline still beats the baselines.
+
 ## Feature dictionary (generated from code)
 
 Run `uv run python -m hrmodel.build.feature_dict` to regenerate
