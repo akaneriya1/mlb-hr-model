@@ -107,7 +107,11 @@ def test_embed_refit_and_compare():
     art = np.load(art_path)
     km = np.load(KMEANS_PATH)
 
-    pitches = pd.read_parquet(PITCH_PATH)
+    pitches = pd.read_parquet(
+        PITCH_PATH,
+        columns=["game_pk", "at_bat_number", "pitch_number", "batter",
+                 "season", "game_date", "is_swing", "is_whiff", "is_bbe",
+                 "xhr"] + CLUSTER_FEATURES)
     prior = pitches[pitches["season"] < REFIT_SEASON].reset_index(drop=True)
     del pitches
 

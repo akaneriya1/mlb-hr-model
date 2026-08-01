@@ -107,19 +107,35 @@ STUFF_K = 200.0        # pitches of shrinkage toward trailing league mean
 KEY_COLS = ["batter", "game_pk"]
 
 
-def _class3_case() -> str:
+CLS_ID = {name: i for i, name in enumerate(pdy.CLASS3)}  # fast=0, break=1, off=2
+
+
+def _class3_id_case() -> str:
     return "CASE " + " ".join(
-        f"WHEN pitch_type IN ({', '.join(repr(t) for t in types)}) THEN '{name}'"
+        f"WHEN pitch_type IN ({', '.join(repr(t) for t in types)}) THEN {CLS_ID[name]}"
         for name, types in pdy.CLASS3.items()
     ) + " ELSE NULL END"
 
 
 # ---------------------------------------------------------------------------
-# 1. Pitch physics table
+# 1. Pitch physics table (pure DuckDB — the 8.9M-row frame is never
+#    materialized in pandas; a first OOM-killed attempt did exactly that)
 # ---------------------------------------------------------------------------
-def build_pitch_table(force: bool = False) -> pd.DataFrame:
-    if PITCH_PATH.exists() and not force:
-        return pd.read_parquet(PITCH_PATH)
+def build_pitch_table(force: bool = False,
+                      columns: list[str] | None = None) -> pd.DataFrame:
+    if not PITCH_PATH.exists() or force:
+        _build_pitch_parquet()
+    return pd.read_parquet(PITCH_PATH, columns=columns)
+
+
+def _duck() -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect()
+    con.execute("SET memory_limit='6GB'")
+    con.execute(f"SET temp_directory='{config.DATA_DIR / 'duckdb_tmp'}'")
+    return con
+
+
+def _build_pitch_parquet() -> None:
     seasons = [s for s in range(config.FIRST_SEASON, config.current_season() + 1)
                if pa_path(s).exists()]
     globs = [str(config.STATCAST_DIR / f"season={s}" / "date=*.parquet")
@@ -129,13 +145,42 @@ def build_pitch_table(force: bool = False) -> pd.DataFrame:
     fb = ", ".join(repr(t) for t in FASTBALL_TYPES)
     swings = ", ".join(repr(d) for d in SWING_DESCRIPTIONS)
     xhr_path = config.INTERIM_DIR / "xhr" / "bbe_scores.parquet"
-    con = duckdb.connect()
-    df = con.execute(f"""
+    PITCH_PATH.parent.mkdir(parents=True, exist_ok=True)
+    con = _duck()
+    # pass 1: per (pitcher, game) fastball sums -> strictly-prior expanding
+    # centroid via window functions (same math as the original pandas pass)
+    con.execute(f"""
+        CREATE TEMP TABLE fb_prior AS
+        WITH fbg AS (
+            SELECT pitcher, game_pk, MIN(CAST(game_date AS DATE)) AS gd,
+                   SUM(release_speed) AS v_sum, COUNT(release_speed) AS v_n,
+                   SUM(CASE WHEN p_throws = 'L' THEN -pfx_x ELSE pfx_x END)
+                       AS px_sum,
+                   COUNT(pfx_x) AS px_n,
+                   SUM(pfx_z) AS pz_sum, COUNT(pfx_z) AS pz_n
+            FROM read_parquet({globs}, union_by_name=true)
+            WHERE game_type IN ('R','F','D','L','W') AND pitch_type IN ({fb})
+            GROUP BY pitcher, game_pk
+        )
+        SELECT pitcher, game_pk,
+               (SUM(v_sum) OVER w - v_sum)
+                   / NULLIF(SUM(v_n) OVER w - v_n, 0) AS prior_fb_velo,
+               (SUM(px_sum) OVER w - px_sum)
+                   / NULLIF(SUM(px_n) OVER w - px_n, 0) AS prior_fb_pfx_x,
+               (SUM(pz_sum) OVER w - pz_sum)
+                   / NULLIF(SUM(pz_n) OVER w - pz_n, 0) AS prior_fb_pfx_z
+        FROM fbg
+        WINDOW w AS (PARTITION BY pitcher ORDER BY gd, game_pk
+                     ROWS UNBOUNDED PRECEDING)
+    """)
+    # pass 2: full per-pitch physics + gaps, straight to parquet
+    con.execute(f"""
+        COPY (
         SELECT p.game_pk, p.at_bat_number::SMALLINT AS at_bat_number,
                p.pitch_number::SMALLINT AS pitch_number,
                p.pitcher, p.batter, p.season::SMALLINT AS season,
                CAST(p.game_date AS DATE) AS game_date,
-               {_class3_case()} AS cls,
+               ({_class3_id_case()})::TINYINT AS cls_id,
                (p.pitch_type IN ({fb})) AS is_fastball,
                (p.description IN ({swings})) AS is_swing,
                (p.description IN ('swinging_strike','swinging_strike_blocked'))
@@ -152,58 +197,36 @@ def build_pitch_table(force: bool = False) -> pd.DataFrame:
                      ELSE p.release_pos_x END)::FLOAT AS release_pos_x_m,
                p.release_pos_z::FLOAT AS release_pos_z,
                (CASE WHEN p.p_throws = 'L' THEN fmod(360 - p.spin_axis, 360)
-                     ELSE p.spin_axis END)::FLOAT AS spin_axis_m
+                     ELSE p.spin_axis END)::FLOAT AS spin_axis_m,
+               (p.release_speed - f.prior_fb_velo)::FLOAT AS fb_velo_gap,
+               ((CASE WHEN p.p_throws = 'L' THEN -p.pfx_x ELSE p.pfx_x END)
+                   - f.prior_fb_pfx_x)::FLOAT AS fb_pfx_x_gap,
+               (p.pfx_z - f.prior_fb_pfx_z)::FLOAT AS fb_pfx_z_gap
         FROM read_parquet({globs}, union_by_name=true) p
         LEFT JOIN read_parquet('{xhr_path}') x
           ON p.game_pk = x.game_pk AND p.at_bat_number = x.at_bat_number
           AND p.description = 'hit_into_play'
+        LEFT JOIN fb_prior f
+          ON p.pitcher = f.pitcher AND p.game_pk = f.game_pk
         WHERE p.game_type IN ('R','F','D','L','W')
-          AND ({_class3_case()}) IS NOT NULL
-    """).df()
-    df = _add_fastball_gaps(df)
-    PITCH_PATH.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(PITCH_PATH, index=False)
-    log.info("stuff pitch table: %d pitches, %d seasons", len(df), df["season"].nunique())
-    return df
-
-
-def _add_fastball_gaps(df: pd.DataFrame) -> pd.DataFrame:
-    """Differentials vs the pitcher's prior-games expanding fastball centroid."""
-    fb = df[df["is_fastball"]]
-    g = (fb.groupby(["pitcher", "game_pk"], sort=False)
-         .agg(gd=("game_date", "first"),
-              v_sum=("release_speed", "sum"), v_n=("release_speed", "count"),
-              px_sum=("pfx_x_m", "sum"), px_n=("pfx_x_m", "count"),
-              pz_sum=("pfx_z", "sum"), pz_n=("pfx_z", "count"))
-         .reset_index()
-         .sort_values(["pitcher", "gd", "game_pk"], kind="mergesort"))
-    grp = g.groupby("pitcher", sort=False)
-    for c in ("v_sum", "v_n", "px_sum", "px_n", "pz_sum", "pz_n"):
-        g[f"c_{c}"] = grp[c].cumsum() - g[c]  # strictly prior games
-    g["prior_fb_velo"] = g["c_v_sum"] / g["c_v_n"].replace(0, np.nan)
-    g["prior_fb_pfx_x"] = g["c_px_sum"] / g["c_px_n"].replace(0, np.nan)
-    g["prior_fb_pfx_z"] = g["c_pz_sum"] / g["c_pz_n"].replace(0, np.nan)
-    df = df.merge(
-        g[["pitcher", "game_pk", "prior_fb_velo", "prior_fb_pfx_x", "prior_fb_pfx_z"]],
-        on=["pitcher", "game_pk"], how="left")
-    df["fb_velo_gap"] = (df["release_speed"] - df["prior_fb_velo"]).astype("float32")
-    df["fb_pfx_x_gap"] = (df["pfx_x_m"] - df["prior_fb_pfx_x"]).astype("float32")
-    df["fb_pfx_z_gap"] = (df["pfx_z"] - df["prior_fb_pfx_z"]).astype("float32")
-    return df.drop(columns=["prior_fb_velo", "prior_fb_pfx_x", "prior_fb_pfx_z"])
+          AND ({_class3_id_case()}) IS NOT NULL
+        ) TO '{PITCH_PATH}' (FORMAT PARQUET, COMPRESSION ZSTD)
+    """)
+    n = con.execute(f"SELECT COUNT(*) FROM read_parquet('{PITCH_PATH}')").fetchone()[0]
+    con.close()
+    log.info("stuff pitch table: %d pitches -> %s", n, PITCH_PATH)
 
 
 # ---------------------------------------------------------------------------
 # 2. Fit + score
 # ---------------------------------------------------------------------------
-def _fit_head(fit_df: pd.DataFrame, label: np.ndarray, objective: str,
+def _fit_head(X: pd.DataFrame, label: np.ndarray, objective: str,
               val_frac: float = 0.1) -> lgb.Booster:
     """One head with an internal random validation split for early stopping."""
     rng = np.random.RandomState(config.RANDOM_SEED)
-    n = len(fit_df)
-    val_mask = rng.rand(n) < val_frac
-    dtr = lgb.Dataset(fit_df[PHYS_FEATURES][~val_mask], label=label[~val_mask])
-    dva = lgb.Dataset(fit_df[PHYS_FEATURES][val_mask], label=label[val_mask],
-                      reference=dtr)
+    val_mask = rng.rand(len(X)) < val_frac
+    dtr = lgb.Dataset(X[~val_mask], label=label[~val_mask])
+    dva = lgb.Dataset(X[val_mask], label=label[val_mask], reference=dtr)
     return lgb.train({**PARAMS, "objective": objective, "metric": objective},
                      dtr, MAX_ROUNDS, valid_sets=[dva],
                      callbacks=[lgb.early_stopping(EARLY_STOP, verbose=False)])
@@ -212,21 +235,27 @@ def _fit_head(fit_df: pd.DataFrame, label: np.ndarray, objective: str,
 def fit_and_score(force: bool = False) -> pd.DataFrame:
     if SCORES_PATH.exists() and not force:
         return pd.read_parquet(SCORES_PATH)
-    df = build_pitch_table()
-    train_mask = (df["season"] <= config.TRAIN_END_SEASON).to_numpy()
-    train_max_date = str(df.loc[train_mask, "game_date"].max())
+    meta_df = build_pitch_table(columns=[
+        "game_pk", "at_bat_number", "pitch_number", "pitcher", "batter",
+        "season", "game_date", "cls_id", "is_swing", "is_whiff", "is_bbe",
+        "xhr"])
+    X = build_pitch_table(columns=PHYS_FEATURES)  # float32, ~400MB
+    n = len(meta_df)
+    train_mask = (meta_df["season"] <= config.TRAIN_END_SEASON).to_numpy()
+    train_max_date = str(meta_df.loc[train_mask, "game_date"].max())
     log.info("stuff: %d pitches total, %d in train (<=%d), train max date %s",
-             len(df), int(train_mask.sum()), config.TRAIN_END_SEASON, train_max_date)
+             n, int(train_mask.sum()), config.TRAIN_END_SEASON, train_max_date)
 
     rng = np.random.RandomState(config.RANDOM_SEED)
-    fold = np.full(len(df), -1, dtype=np.int8)
+    fold = np.full(n, -1, dtype=np.int8)
     fold[train_mask] = rng.randint(0, N_FOLDS, size=int(train_mask.sum()))
 
     heads = {
-        "whiff": dict(mask=df["is_swing"].to_numpy(),
-                      y=df["is_whiff"].to_numpy(float), objective="binary"),
-        "xhr": dict(mask=(df["is_bbe"] & df["xhr"].notna()).to_numpy(),
-                    y=df["xhr"].fillna(0.0).to_numpy(float),
+        "whiff": dict(mask=meta_df["is_swing"].to_numpy(),
+                      y=meta_df["is_whiff"].to_numpy(float),
+                      objective="binary"),
+        "xhr": dict(mask=(meta_df["is_bbe"] & meta_df["xhr"].notna()).to_numpy(),
+                    y=meta_df["xhr"].fillna(0.0).to_numpy(float),
                     objective="cross_entropy"),
     }
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
@@ -235,36 +264,35 @@ def fit_and_score(force: bool = False) -> pd.DataFrame:
                   "features": PHYS_FEATURES, "n_folds": N_FOLDS,
                   "params": PARAMS, "heads": {}}
     for name, h in heads.items():
-        out = np.full(len(df), np.nan)
+        out = np.full(n, np.nan)
         # cross-fit within <=2022
         for f in range(N_FOLDS):
-            fit_rows = train_mask & (fold != f) & h["mask"]
-            m = _fit_head(df[fit_rows], h["y"][fit_rows], h["objective"])
+            fit_rows = np.flatnonzero(train_mask & (fold != f) & h["mask"])
+            m = _fit_head(X.iloc[fit_rows], h["y"][fit_rows], h["objective"])
             pred_rows = np.flatnonzero(fold == f)
-            out[pred_rows] = m.predict(df.iloc[pred_rows][PHYS_FEATURES],
+            out[pred_rows] = m.predict(X.iloc[pred_rows],
                                        num_iteration=m.best_iteration)
             m.save_model(str(MODEL_DIR / f"{name}_fold{f}.txt"),
                          num_iteration=m.best_iteration)
             log.info("stuff %s fold %d/%d: best_iter %d", name, f + 1, N_FOLDS,
                      m.best_iteration)
         # frozen <=2022 model scores 2023+
-        fit_rows = train_mask & h["mask"]
-        mf = _fit_head(df[fit_rows], h["y"][fit_rows], h["objective"])
+        fit_rows = np.flatnonzero(train_mask & h["mask"])
+        mf = _fit_head(X.iloc[fit_rows], h["y"][fit_rows], h["objective"])
         future = np.flatnonzero(~train_mask)
         for lo in range(0, len(future), 2_000_000):
             idx = future[lo:lo + 2_000_000]
-            out[idx] = mf.predict(df.iloc[idx][PHYS_FEATURES],
-                                  num_iteration=mf.best_iteration)
+            out[idx] = mf.predict(X.iloc[idx], num_iteration=mf.best_iteration)
         mf.save_model(str(MODEL_DIR / f"{name}_frozen.txt"),
                       num_iteration=mf.best_iteration)
-        df[f"stuff_{name}"] = out.astype("float32")
+        meta_df[f"stuff_{name}"] = out.astype("float32")
         # diagnostics: in-train OOF quality + val-season (2023) quality
         oof = train_mask & h["mask"]
-        val = (df["season"] == config.VAL_SEASON).to_numpy() & h["mask"]
+        val = (meta_df["season"] == config.VAL_SEASON).to_numpy() & h["mask"]
         diag = {"frozen_best_iter": mf.best_iteration}
         if name == "whiff":
-            diag["oof_auc"] = float(roc_auc_score(df["is_whiff"][oof], out[oof]))
-            diag["val2023_auc"] = float(roc_auc_score(df["is_whiff"][val], out[val]))
+            diag["oof_auc"] = float(roc_auc_score(h["y"][oof], out[oof]))
+            diag["val2023_auc"] = float(roc_auc_score(h["y"][val], out[val]))
         else:
             diag["oof_corr"] = float(np.corrcoef(h["y"][oof], out[oof])[0, 1])
             diag["val2023_corr"] = float(np.corrcoef(h["y"][val], out[val])[0, 1])
@@ -272,10 +300,11 @@ def fit_and_score(force: bool = False) -> pd.DataFrame:
         log.info("stuff %s: %s", name, diag)
 
     (MODEL_DIR / "meta.json").write_text(json.dumps(meta, indent=1))
+    del X
     keep = ["game_pk", "at_bat_number", "pitch_number", "pitcher", "batter",
-            "season", "game_date", "cls", "is_swing", "is_bbe",
+            "season", "game_date", "cls_id", "is_swing", "is_bbe",
             "stuff_whiff", "stuff_xhr"]
-    scores = df[keep]
+    scores = meta_df[keep]
     SCORES_PATH.parent.mkdir(parents=True, exist_ok=True)
     scores.to_parquet(SCORES_PATH, index=False)
     return scores
@@ -303,7 +332,7 @@ def _pitch_stream(scores: pd.DataFrame) -> pd.DataFrame:
     ev["one"] = 1.0
     ev["sw_v"] = ev["stuff_whiff"].astype(np.float64)
     ev["sx_v"] = ev["stuff_xhr"].astype(np.float64)
-    return ev[["game_pk", "pitcher", "batter", "ts", "seq", "cls", "one",
+    return ev[["game_pk", "pitcher", "batter", "ts", "seq", "cls_id", "one",
                "sw_v", "sx_v"]]
 
 
@@ -329,7 +358,7 @@ def pitcher_stuff_features(queries: pd.DataFrame, ev: pd.DataFrame) -> pd.DataFr
                                         PITCH_WINDOWS, "st_", seq_col="seq"))
     ]
     for cls in pdy.CLASS3:
-        sub = pev[pev["cls"] == cls]
+        sub = pev[pev["cls_id"] == CLS_ID[cls]]
         blk = asof_window_features(sub, q, "ent", STUFF_STATS, PITCH_WINDOWS,
                                    f"st_{cls}_", seq_col="seq")
         blocks.append(_rename_bf(blk))

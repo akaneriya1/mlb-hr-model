@@ -106,7 +106,7 @@ def fit_kmeans(force: bool = False) -> dict:
         return {k: d[k] for k in d.files}
     from sklearn.cluster import MiniBatchKMeans
 
-    df = build_pitch_table()
+    df = build_pitch_table(columns=["season", "game_date"] + CLUSTER_FEATURES)
     tr = df[df["season"] <= config.TRAIN_END_SEASON]
     train_max_date = str(tr["game_date"].max())
     X = tr[CLUSTER_FEATURES].to_numpy(np.float64)
@@ -155,14 +155,13 @@ def build_cluster_table(force: bool = False) -> pd.DataFrame:
     if CLUSTERS_PATH.exists() and not force:
         return pd.read_parquet(CLUSTERS_PATH)
     art = fit_kmeans()
-    full = build_pitch_table()
-    assigned = assign_clusters_array(
-        full[CLUSTER_FEATURES].to_numpy(np.float64), art)
-    df = full[["game_pk", "at_bat_number", "pitch_number", "pitcher", "batter",
-               "season", "game_date", "is_swing", "is_whiff", "is_bbe", "xhr"]
-              ].copy()
+    phys = build_pitch_table(columns=CLUSTER_FEATURES)
+    assigned = assign_clusters_array(phys.to_numpy(np.float64), art)
+    del phys
+    df = build_pitch_table(columns=[
+        "game_pk", "at_bat_number", "pitch_number", "pitcher", "batter",
+        "season", "game_date", "is_swing", "is_whiff", "is_bbe", "xhr"])
     df["cluster"] = assigned
-    del full
     # frozen <=2022 league usage vector (fallback profile)
     tr = df[df["season"] <= config.TRAIN_END_SEASON]
     lg_usage = np.bincount(tr["cluster"], minlength=K_CLUSTERS).astype(np.float64)
