@@ -129,11 +129,12 @@ def q5_overshoot(va: pd.DataFrame, pred: np.ndarray,
 
 
 def fit_rung(tr: pd.DataFrame, va: pd.DataFrame, feats: list[str],
-             params: dict, market: pd.DataFrame) -> dict:
+             params: dict, market: pd.DataFrame,
+             seeds: tuple[int, ...] = SEEDS) -> dict:
     y_tr = tr["hr_binary"].astype(float).to_numpy()
     y_va = va["hr_binary"].astype(float).to_numpy()
     per_seed = []
-    for seed in SEEDS:
+    for seed in seeds:
         p = {**BASE_PARAMS, **params, "seed": seed,
              "bagging_seed": seed, "feature_fraction_seed": seed,
              "data_random_seed": seed}
