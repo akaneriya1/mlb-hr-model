@@ -1000,3 +1000,136 @@ rank-sum with midrank ties. Full JSON:
   is exactly what the shadow comparison will measure.
 
 Phase 1 CLOSED per protocol.
+
+---
+
+## Phase 2 — calibration repair + vetted feature batch + recency weighting (2026-08-01, authorized)
+
+Protocol: production and the `p_candidate` shadow column keep running
+untouched. Research split as always (train <=2022, val 2023, frozen test
+untouched until the single confirmation pass). No existing test is
+modified and nothing upstream of the feature store changes, EXCEPT the
+explicitly authorized extension of `test_submodel_boundaries.py` to
+cover the new park-conditioned xHR sub-model. All selection on
+validation via the pre-registered mechanical rules below; ONE test pass
+at the end, after hard-stop-#1 approval.
+
+### Pre-registered design (written before any building; constants fixed here)
+
+**Axis 1 — feature batch (group P).** Side-tables at
+`data/features/research/phase2/season=YYYY.parquet`, keyed
+(batter, game_pk), joined onto the slate inside the study code only.
+One switchable group; all columns prefixed `p2_`/`p2h_`.
+
+- **(a) Park-spray xHR** (`build/park_xhr.py` + side-table assembly in
+  `build/phase2_features.py`): LightGBM P(HR | contact) on tracked BBE
+  <=2022 ONLY. Inputs = the base xHR physics (launch_speed [monotone+],
+  launch_angle, abs_spray, pull_flag, season) + `venue_id` as a
+  categorical + `spray_angle` (raw FIELD-frame spray, negative = LF).
+  Documented reasoning: the park HR surface is a field-frame object —
+  batter-frame |spray|+pull cannot distinguish LF from RF across
+  handedness, so venue conditioning without field-frame spray could not
+  represent asymmetric parks (short RF porches etc.). The park-NEUTRAL
+  reference stays the existing `bbe_scores.parquet` xhr.
+  Boundary protocol (same as Phase 1 stuff/embed): 5-fold cross-fit
+  within <=2022 (each <=2022 BBE scored by the fold model that did not
+  see it); a frozen all-<=2022 model scores every 2023+ BBE; artifacts +
+  meta (`train_max_date`) at `data/models/research/park_xhr/`;
+  `test_submodel_boundaries.py` extended with (1) the metadata boundary
+  check and (2) a reproduce check — stored 2023+ scores for a sampled
+  season must reproduce from the frozen model file.
+  Scoring: every tracked BBE is scored under EVERY venue that appears in
+  any built slate (venue set frozen at build time; venues unseen in
+  <=2022 training, e.g. post-2022 parks, fall through LightGBM's default
+  categorical path and score ~neutral — documented limitation).
+  Features via the existing as-of engine on the leak-adjusted batter BBE
+  stream (tracked BBE only, for both park and neutral streams so the
+  differential is apples-to-apples), windows 100/400 BBE, k=60 (the
+  xhr_per_bbe constant), shrunk toward the trailing-365d league mean of
+  the SAME venue-conditioned score (engine default):
+  `p2_park_xhr_{100,400}` (mean deserved-HR rate under tonight's venue)
+  and `p2_park_gain_{100,400}` (park mean minus neutral mean, same
+  windows/k — "how much tonight's park helps THIS batter's contact
+  profile").
+- **(b) Pull-air rate**: pulled FB+LD as share of BBE (distinct from
+  `pulled_barrel`, which additionally requires a barrel), atom =
+  `is_pulled AND bb_type IN (fly_ball, line_drive)`; windows 30/100/400
+  BBE, k=40 (fb_rate's constant), platoon split vs the opposing
+  starter's hand at 2x k (the existing bh_ convention):
+  `p2_pull_air_{30,100,400}`, `p2h_pull_air_{30,100,400}`.
+- **(c) Fly-ball EV**: within the last {100,400} BBE, shrunk mean and
+  normal-approx p90 (the existing `_ev_p90` two-moment method) of EV on
+  TRACKED fly balls: `p2_fb_ev_{100,400}`, `p2_fb_ev_p90_{100,400}`,
+  k=40 toward the trailing league FB EV.
+- **(d) Squared-up per swing** (bat tracking, >= BAT_TRACKING_START
+  2023-07-14 only): per-swing event stream from raw pitch data; tracked
+  swing = `bat_speed` non-null; squared-up = in-play contact with
+  `launch_speed >= 0.8 * (1.23*bat_speed + 0.23*plate_speed)`,
+  plate_speed approximated as `0.92 * release_speed` (MLB's official
+  definition uses measured intercept speed; the 0.92 decay is the
+  standard approximation — league rate will be validated against
+  Savant's ~24-26% of swings). Whiffs count in the denominator
+  (a swing that misses is not squared up); fouls have no launch_speed
+  and count in the denominator as not-squared-up. Windows last
+  {100,400} tracked swings, k=100. Rows with ts < 2023-07-14 emit NaN
+  (value and _n): `p2_squp_{100,400}` (+`_n`).
+- **(e) Batter age**: birthdates from MLB StatsAPI `/people`, cached to
+  `data/raw/players/birthdates.parquet`; `p2_batter_age` =
+  (official_date - birthDate) / 365.25; missing birthdate -> NaN.
+
+**Axis 2 — recency weighting.** Training-row sample weights
+`w = 0.5^(age_days / HL)`, `age_days = max train official_date − row
+official_date` (max over train rows, i.e. end of the 2022 season). Val
+rows always unweighted. Grid HL in {730, 1095, 1460, inf} days
+(inf = unweighted). Half-life curve run FIRST, on the production config
+(`97a4a8501759`) with base(491) features, 3 seeds (42-44); best HL =
+argmin mean val logloss, selected mechanically. If HL*=inf, axis 2 is
+dropped and the seed study runs only base and base+P.
+
+**Seed study (axes 1-2 joint decision).** 10 fresh seeds 110..119
+(disjoint from 42-44 and Phase 1's 100..109) on exactly four
+configurations: base(491); base+P; base+HL*; base+P+HL*. Production
+config, early stop on val hr_binary, diagnostics on RAW val
+predictions (same `fit_rung` machinery as Phase 1). Pre-registered
+rule, applied mechanically: select the configuration with best mean
+val logloss iff it beats base by >=0.0002 mean AND the gap is >=2.5x
+the SE of the paired per-seed differences (sd(diffs, ddof=1)/sqrt(10)).
+Tie-break toward simpler: complexity = number of axes added (base 0;
++P or +HL* 1; +P+HL* 2); if the argmin's mean-logloss advantage over a
+LOWER-complexity configuration that ALSO passes both gates is
+< 0.0001, the simpler configuration is selected instead. If nothing
+passes, axes 1-2 select base(491).
+
+**Axis 3 — calibration repair.** Applied to the axes-1-2 selection AND
+to base as control, regardless of the axes-1-2 outcome. The model
+scored is the seed-42 fit of each configuration (production seed).
+Candidates, each an operation on raw val scores:
+  (i)   single isotonic (current production procedure — control);
+  (ii)  two-regime isotonic split at the raw-score 90th percentile,
+        monotonicity enforced at the boundary (upper segment clipped to
+        >= the lower segment's boundary value);
+  (iii) single isotonic followed by scalar shrinkage of calibrated
+        logits above the 90th percentile: z' = z90 + g*(z - z90),
+        g tuned over {0.60, 0.65, ..., 1.00}.
+Honest evaluation (in-sample isotonic ECE is ~0 by construction, so the
+spec's "fit on val, judge on val" is implemented as cross-fit): 5-fold
+contiguous-date-block cross-fit WITHIN val — calibrator (and g) fit on
+4/5 of val dates, applied to the held-out block; metrics pooled over
+held-out predictions: val logloss, top-decile ECE, val-Q5 overshoot
+(calibrated probs joined to the 2023 closing consensus, existing
+`q5_overshoot`). Pre-registered rule: among candidates with pooled val
+logloss <= control + 0.0001 AND Q5 overshoot <= control + 0.002,
+select argmin top-decile ECE; if the winner's top-decile ECE beats
+control by < 0.0005 absolute, keep control. Simplicity order for exact
+ties: (i) < (iii) < (ii). The SHIPPED calibrator of the selected
+procedure is refit on all of val.
+
+**Then HARD STOP #1**: seed tables, half-life curve, calibration
+comparison table, and the three selections appended here for review —
+before any test pass. On approval: ONE frozen-test evaluation of the
+final configuration vs production — full Stage-9 metrics, paired
+date-blocked bootstrap CIs (Phase-1 decision machinery), market
+scorecard rerun, top-decile ECE and Q5 overshoot front and center.
+HARD STOP #2 after the report; no promotion without authorization.
+Overnight protocol: commit at boundaries, append everything,
+record-before-overwrite, three strikes then stop.
