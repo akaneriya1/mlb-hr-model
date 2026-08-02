@@ -1172,3 +1172,116 @@ CHECKER's league-rate lookup, fixed and noted for honesty; the built
 features never changed.) Full battery: **31/31 PASS** including the two
 new park boundary tests (metadata boundary; frozen-model reproduction
 of stored 2024 scores). Existing tests untouched.
+
+### Axis 2 — half-life curve (3 seeds 42-44, base(491), production config)
+
+| half-life (days) | mean val logloss (sd across seeds) | mean AUC |
+|---|---|---|
+| 730 | 0.36012 | 0.6298 |
+| **1095** | **0.35996** | 0.6302 |
+| 1460 | 0.36000 | 0.6302 |
+| inf (unweighted) | 0.35997 | 0.6298 |
+
+Mechanical argmin: **HL\* = 1095** — by 0.00001 over unweighted, i.e.
+pure noise at 3 seeds; carried into the 10-seed study for the real
+adjudication as pre-registered.
+
+### Axes 1-2 — 10-seed study (seeds 110-119), pre-registered gates
+
+| config | n_feat | HL | mean logloss | mean AUC | top-dec ECE | q5 overshoot |
+|---|---|---|---|---|---|---|
+| base | 491 | — | 0.35994 | 0.6301 | 0.00593 | 0.0151 |
+| base+P | 512 | — | 0.35986 | 0.6301 | 0.00411 | 0.0150 |
+| base+HL1095 | 491 | 1095 | 0.36007 | 0.6298 | 0.00389 | 0.0145 |
+| base+P+HL1095 | 512 | 1095 | 0.36003 | 0.6297 | 0.00270 | 0.0149 |
+
+| config | paired gap vs base | SE | gap/SE | passes (>=0.0002 & >=2.5x) |
+|---|---|---|---|---|
+| base+P | +0.00008 | 0.00004 | 1.8x | **FAIL** |
+| base+HL1095 | -0.00013 | 0.00005 | -2.7x | **FAIL** |
+| base+P+HL1095 | -0.00008 | 0.00004 | -2.3x | **FAIL** |
+
+Per-seed val logloss (base / base+P / base+HL1095 / base+P+HL1095):
+
+| seed | base | base+P | base+HL1095 | base+P+HL1095 |
+|---|---|---|---|---|
+| 110 | 0.35989 | 0.35972 | 0.35995 | 0.36004 |
+| 111 | 0.35999 | 0.36003 | 0.36020 | 0.35986 |
+| 112 | 0.35995 | 0.36006 | 0.36007 | 0.36016 |
+| 113 | 0.35990 | 0.35958 | 0.35994 | 0.35999 |
+| 114 | 0.35993 | 0.35987 | 0.36011 | 0.36016 |
+| 115 | 0.36000 | 0.35976 | 0.36003 | 0.35999 |
+| 116 | 0.36001 | 0.35995 | 0.35992 | 0.35995 |
+| 117 | 0.35995 | 0.35993 | 0.36010 | 0.36007 |
+| 118 | 0.35983 | 0.35988 | 0.36031 | 0.35999 |
+| 119 | 0.35995 | 0.35986 | 0.36005 | 0.36004 |
+
+**AXES 1-2 DECISION (mechanical): base(491).** base+P improves the mean
+by +0.00008 at 1.8x SE — real-looking but under both gates (needs
+>=0.0002 and >=2.5x). HL1095's 3-seed edge inverted to -0.00013 at 10
+seeds — seed noise, same lesson as Phase 1's Amendment-1 study.
+Recorded, not acted on: base+P again improves top-decile ECE (0.00411
+vs 0.00593), and base+P+HL1095 more than halves it (0.00270) —
+the phase's calibration diagnostics keep pointing at the new features
+even though the log-loss gate does not clear. The park-spray xHR
+sub-model, group P side-tables, and their tests remain in the repo.
+
+### Axis 3 — calibration repair (5-fold date-block cross-fit within
+val, pooled held-out metrics; model = seed-42 base(491))
+
+| procedure | val logloss | ECE | top-decile ECE | q5 overshoot |
+|---|---|---|---|---|
+| (i) single isotonic (control) | 0.36099 | 0.00358 | 0.00466 | 0.0220 |
+| (ii) two-regime isotonic @ p90 | 0.36099 | 0.00358 | 0.00466 | 0.0220 |
+| (iii) isotonic + top-end logit shrink | **0.36094** | **0.00351** | **0.00390** | 0.0222 |
+
+Incident log (two-regime, 3 attempts, all preserved): attempt 1 clipped
+the upper regime UP to the lower isotonic's terminal block (a noisy
+0.40) — the whole top decile pinned >=0.40, logloss 0.854
+(phase2_calib_run1_degenerate.json). Attempt 2 anchored on the upper
+isotonic's FIRST block (0.0) — everything clamped low, logloss 1.436
+(run2 json). Root cause both times: truncated-isotonic EDGE blocks are
+junk. Attempt 3 (stable form): full-data isotonic below p90 + dedicated
+top-decile isotonic floored at the full fit's p90 value — valid, and it
+collapses numerically onto the single isotonic (identical to 5
+decimals): the split buys nothing once anchored sanely.
+
+**AXIS 3 DECISION (mechanical): (iii) iso_top_shrink** — top-decile ECE
+0.00390 vs control 0.00466 (improvement 0.00076 >= gate 0.0005),
+logloss better than control, q5 within slack. Honesty note: per-fold
+fit-portion g tuning chose identity (g=1.0) in 4/5 folds, so the judged
+pooled win rests heavily on one fold. The SHIPPED calibrator therefore
+selects a single shared g by pooled held-out top-decile ECE across the
+same 5 folds — and that curve is cleanly V-shaped:
+
+| g | 0.60 | 0.65 | 0.70 | 0.75 | 0.80 | 0.85 | **0.90** | 0.95 | 1.00 |
+|---|---|---|---|---|---|---|---|---|---|
+| pooled eceT | .01278 | .01088 | .00897 | .00703 | .00512 | .00314 | **.00114** | .00260 | .00466 |
+
+**g_ship = 0.90** (pooled top-decile ECE 0.00114 vs 0.00466 at g=1.0 —
+a 4x improvement with one tuned scalar; the smooth V is much stronger
+evidence for top-end shrinkage than the noisy per-fold tuning).
+Shipped artifact: `data/models/research/phase2_calibrator/` — seed-42
+base(491) model (best_iter 392) + full-val isotonic + (thresh 0.18544,
+z90 -1.50096, g 0.90). Production untouched.
+
+---
+
+## HARD STOP #1 (Phase 2) — selections awaiting review
+
+- **Axis 1+2: base(491), no recency weighting** (mechanical; tables
+  above). Group P narrowly missed (+0.00008 at 1.8x SE) but improves
+  top-decile ECE consistently.
+- **Axis 3: isotonic + top-end logit shrinkage, g=0.90** (mechanical;
+  gate cleared; fragility of the per-fold version disclosed and
+  resolved by the pooled-g curve).
+- **Proposed final configuration for the ONE frozen-test pass**:
+  seed-42 base(491) research model (train <=2022) with the
+  iso_top_shrink val-fit calibrator, vs the production reference
+  (Stage-9 frozen alpha=1.0 artifact, test logloss 0.34729) — full
+  Stage-9 metrics, Phase-1 paired date-blocked bootstrap on the deltas,
+  market scorecard rerun, top-decile ECE and Q5 overshoot front and
+  center. Expected shape: log loss ~flat (same model class), the case
+  rests on T2 (top-decile calibration / Q5 overshoot).
+- NO test pass has been run. NO promotion. Production and the
+  p_candidate shadow untouched all phase.

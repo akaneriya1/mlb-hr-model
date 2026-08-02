@@ -277,14 +277,22 @@ def _cal_single_iso(raw_f, y_f, raw_h):
 
 
 def _cal_two_regime(raw_f, y_f, raw_h):
+    # Regime 1 = the FULL-data isotonic, used below the raw p90; regime
+    # 2 = a dedicated top-decile isotonic, floored at the full fit's p90
+    # value so the boundary stays monotone. The anchor comes from the
+    # full fit because a truncated isotonic's EDGE blocks are junk: two
+    # earlier variants anchored on them and degenerated (lower-iso
+    # terminal block 0.40 pinned the top decile high; upper-iso first
+    # block 0.0 pinned everything low — runs preserved in
+    # phase2_calib_run1_degenerate.json / the study log).
     thresh = float(np.percentile(raw_f, 90))
-    lo_m, hi_m = raw_f < thresh, raw_f >= thresh
-    iso_lo = _fit_iso(raw_f[lo_m], y_f[lo_m])
+    iso_full = _fit_iso(raw_f, y_f)
+    hi_m = raw_f >= thresh
     iso_hi = _fit_iso(raw_f[hi_m], y_f[hi_m])
-    b = float(iso_lo.predict([thresh])[0])
-    out = np.where(raw_h < thresh, iso_lo.predict(raw_h),
+    b = float(iso_full.predict([thresh])[0])
+    out = np.where(raw_h < thresh, iso_full.predict(raw_h),
                    np.maximum(iso_hi.predict(raw_h), b))
-    return out, {"thresh": thresh, "boundary": b}
+    return out, {"thresh": thresh, "anchor": b}
 
 
 def _shrink_top(cal: np.ndarray, raw: np.ndarray, thresh: float,
@@ -391,6 +399,78 @@ def run_calib() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Ship the selected calibrator (fit on all val; g via cross-fit pooled ECE)
+# ---------------------------------------------------------------------------
+SHIP_DIR = config.MODELS_DIR / "research" / "phase2_calibrator"
+
+
+def run_ship() -> dict:
+    """Persist the selected procedure fit on all of val. For
+    iso_top_shrink, in-sample g-tuning is structurally biased to 1.0
+    (isotonic is in-sample perfect), so g_ship = argmin POOLED held-out
+    top-decile ECE over the same 5-fold date blocks that judged the
+    procedure — deterministic, uses all of val, matches the judged
+    quantity. The g curve is recorded for the hard-stop report."""
+    import pickle
+
+    cal_out = json.loads(JSON_CAL.read_text())
+    seeds_out = json.loads(JSON_SEEDS.read_text())
+    selected_model = seeds_out["decision"]["selected"]
+    proc = cal_out["models"][selected_model]["selected_procedure"]
+    tr, va, base_feats, params, market = _setup()
+    c = _configs(base_feats, seeds_out["best_hl"])[selected_model]
+    y_va = va["hr_binary"].astype(float).to_numpy()
+    w = recency_weights(tr, c["hl"])
+    p = {**BASE_PARAMS, **params, "seed": CAL_SEED,
+         "bagging_seed": CAL_SEED, "feature_fraction_seed": CAL_SEED,
+         "data_random_seed": CAL_SEED}
+    dtr = lgb.Dataset(tr[c["feats"]],
+                      label=tr["hr_binary"].astype(float).to_numpy(), weight=w)
+    dva = lgb.Dataset(va[c["feats"]], label=y_va, reference=dtr)
+    m = lgb.train(p, dtr, MAX_ROUNDS, valid_sets=[dva],
+                  callbacks=[lgb.early_stopping(EARLY_STOP, verbose=False)])
+    raw = m.predict(va[c["feats"]], num_iteration=m.best_iteration)
+
+    meta = {"model_config": selected_model, "procedure": proc,
+            "cal_seed": CAL_SEED, "best_iter": int(m.best_iteration)}
+    iso_full = _fit_iso(raw, y_va)
+    artifact: dict = {"iso": iso_full}
+    if proc == "iso_top_shrink":
+        dates = pd.to_datetime(va["official_date"]).to_numpy()
+        blocks = np.array_split(np.sort(np.unique(dates)), N_CAL_FOLDS)
+        g_curve = {}
+        for g in G_GRID:
+            pooled = np.full(len(raw), np.nan)
+            for blk in blocks:
+                held = np.isin(dates, blk)
+                iso = _fit_iso(raw[~held], y_va[~held])
+                th = float(np.percentile(raw[~held], 90))
+                z90 = float(_logit(iso.predict([th]))[0])
+                pooled[held] = _shrink_top(iso.predict(raw[held]), raw[held],
+                                           th, z90, float(g))
+            _, ece_top = _ece_report(y_va, np.clip(pooled, 1e-6, 1 - 1e-6))
+            g_curve[f"{g:.2f}"] = float(ece_top)
+        g_ship = float(min(g_curve, key=g_curve.get))
+        thresh = float(np.percentile(raw, 90))
+        z90 = float(_logit(iso_full.predict([thresh]))[0])
+        meta.update({"g_ship": g_ship, "g_curve_pooled_eceT": g_curve,
+                     "thresh": thresh, "z90": z90})
+        artifact.update({"thresh": thresh, "z90": z90, "g": g_ship})
+        log.info("g curve (pooled held-out eceT): %s -> g_ship %.2f",
+                 {k: round(v, 5) for k, v in g_curve.items()}, g_ship)
+    SHIP_DIR.mkdir(parents=True, exist_ok=True)
+    m.save_model(str(SHIP_DIR / "model.txt"),
+                 num_iteration=m.best_iteration)
+    with open(SHIP_DIR / "calibrator.pkl", "wb") as f:
+        pickle.dump(artifact, f)
+    (SHIP_DIR / "features.json").write_text(json.dumps(c["feats"]))
+    (SHIP_DIR / "meta.json").write_text(json.dumps(meta, indent=1))
+    log.info("shipped %s calibrator for %s -> %s", proc, selected_model,
+             SHIP_DIR)
+    return meta
+
+
+# ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
 def write_report() -> None:
@@ -459,6 +539,8 @@ def main(stage: str = typer.Option("all", "--stage")) -> None:
         run_seeds()
     if stage in ("calib", "all"):
         run_calib()
+    if stage in ("ship",):
+        run_ship()
     if stage in ("report", "all"):
         write_report()
 
