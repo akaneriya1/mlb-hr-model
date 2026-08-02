@@ -874,3 +874,20 @@ stage proceeds on base(491). (Recorded for completeness, not acted on:
 base+A+B8 again halves the Q5 overshoot, 0.0151 -> 0.0078, the same
 pattern as the ladder; the research side-tables and their leakage
 battery remain in the repo for any future phase.)
+
+### Ensemble stage on base(491) — val comparison
+
+Modest grids (4 configs/family), val early stop on hr_binary:
+
+| model | val logloss | val AUC | best config |
+|---|---|---|---|
+| LightGBM | 0.35996 | 0.6302 | production config, iter 309 (exact Stage-7 reproduction) |
+| XGBoost | 0.35998 | 0.6299 | depth 4, mcw 500, eta 0.03, iter 506 |
+| CatBoost | 0.35991 | 0.6304 | depth 6, l2 10, lr 0.03, rsm 0.65, iter 502 |
+| **logit-average ensemble** | **0.35980** | **0.6310** | — |
+
+**Winner on val: ensemble** (-0.00011 vs best single CatBoost; +0.0006
+AUC vs LightGBM). Isotonic calibrator fit on the ensemble's val
+predictions. Candidate persisted to
+`data/models/research/candidate/` (3 models + calibrator + features +
+meta). Proceeding to the single frozen-test pass (hard stop #2).
