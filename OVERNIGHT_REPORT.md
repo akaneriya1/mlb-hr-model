@@ -857,3 +857,20 @@ mean difference vs base is computed from the 10 PAIRED per-seed
 differences (same seed, same data): SE = sd(diffs, ddof=1)/sqrt(10);
 "does not worsen both" = fails only if top-decile ECE AND Q5 overshoot
 are both strictly worse than base's mean.
+
+### Amendment 1 seed study — RESULT (full tables: data/reports/seed_study.md)
+
+| config | n_feat | mean logloss | mean AUC | mean eceT | mean q5 | paired gap vs base | SE | gap/SE | passes |
+|---|---|---|---|---|---|---|---|---|---|
+| base | 491 | 0.36001 | 0.6297 | 0.00750 | 0.0151 | — | — | — | — |
+| base+A+B8 | 570 | 0.36009 | 0.6301 | 0.00984 | **0.0078** | -0.00008 | 0.00003 | -2.5x | FAIL |
+| +C+A+B8 | 580 | 0.35993 | 0.6305 | 0.00570 | 0.0186 | +0.00008 | 0.00004 | 2.1x | FAIL |
+
+**DECISION (mechanical): base(491).** With 10 fresh seeds the ladder's
+apparent joint effect (-0.00025 on 3 seeds) shrank to +0.00008 — the
+3-seed reading was mostly seed noise; the amended gates (>=0.0002 and
+>=2.5x SE) both fail. Per Amendment 1, no relitigation: the ensemble
+stage proceeds on base(491). (Recorded for completeness, not acted on:
+base+A+B8 again halves the Q5 overshoot, 0.0151 -> 0.0078, the same
+pattern as the ladder; the research side-tables and their leakage
+battery remain in the repo for any future phase.)
