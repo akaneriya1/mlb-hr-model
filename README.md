@@ -101,6 +101,18 @@ prices + books, and stdout adds both edge tables (model-above-market and
 market-overpriced/fade). The model itself never sees market data.
 
 Writes `predictions/YYYY-MM-DD.csv` ranked by `p_hr` and prints the top 25.
+
+The CSV also carries **`p_candidate`** — a shadow score from the shelved
+Phase 1 research candidate (LightGBM+XGBoost+CatBoost logit-average
+ensemble on the same 491 features, trained <=2022, calibrated on 2023;
+`data/models/research/candidate/`). It is never used for ranking, sleepers,
+or market edges; it exists so a live production-vs-candidate comparison
+accumulates daily. The Phase 1 decision bootstrap (date-blocked, 10k
+resamples) found the candidate's frozen-test log-loss edge not
+statistically separable from zero (dlogloss 95% CI [-0.00029, +0.00008]),
+so the ensemble idea is to be re-evaluated at a future scheduled retrain
+against this accumulated shadow data. If the candidate artifact is missing
+the column degrades to NaN without breaking the CLI.
 `--refresh` (always use it for real picks) incrementally pulls Statcast
 through yesterday, rebuilds the current season's schedule + PA table, scores
 new batted balls with the persisted xHR model, and force-rebuilds the event
@@ -126,7 +138,12 @@ built slates, refits the 5 temporal-fold cross-fit calibrator, retrains on
 overwrites `production/` (model + calibrator + feature list + config hash +
 `train_data_end` in `meta.json`). Check the logged pooled OOF ECE (overall
 and top-decile) after each retrain; drift above ~0.015 overall warrants
-investigation before trusting the new artifact.
+investigation before trusting the new artifact. The weekly retrain does NOT
+touch the shadow candidate (`research/candidate/` stays frozen at its
+<=2022/2023 vintage by design — its shadow comparison is against a fixed
+reference); at a future scheduled retrain, evaluate the accumulated
+`p_hr` vs `p_candidate` daily records before deciding whether to adopt the
+ensemble procedure into production.
 
 ### Hyperparameter re-tune (once or twice a season)
 

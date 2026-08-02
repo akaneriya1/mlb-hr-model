@@ -359,6 +359,18 @@ def predict_date(date: str, refresh: bool = False,
     raw = model.predict(X)
     feats_df["p_hr"] = iso.predict(raw)
 
+    # Shadow column (Phase 1 decision, SHELVED candidate): score the
+    # research ensemble candidate alongside production so a live daily
+    # comparison accumulates automatically. Never used for ranking or
+    # market edges; failures degrade to NaN without breaking the CLI.
+    feats_df["p_candidate"] = np.nan
+    try:
+        from hrmodel.model.final_eval import candidate_predict
+        _, p_shadow = candidate_predict(feats_df)
+        feats_df["p_candidate"] = p_shadow
+    except Exception as e:  # noqa: BLE001 - shadow is best-effort
+        log.warning("candidate shadow scoring skipped: %s", e)
+
     contrib = model.predict(X, pred_contrib=True)[:, :-1]
     order = np.argsort(-np.abs(contrib), axis=1)[:, :5]
     names = np.array(feat_cols)
@@ -406,7 +418,8 @@ def predict_date(date: str, refresh: bool = False,
     feats_df = feats_df.merge(parks, on="venue_id", how="left")
 
     out_cols = ["batter_name", "team", "opponent", "starter_name", "park",
-                "p_hr", "p_baseline", "lift", "sleeper_rank"] + MARKET_COLS + [
+                "p_hr", "p_candidate", "p_baseline", "lift",
+                "sleeper_rank"] + MARKET_COLS + [
                 "lineup_slot", "b_side", "starter_hand", "platoon_adv",
                 "lineup_projected", "starter_known", "top_factors"]
     result = (feats_df[out_cols + ["reason"]].sort_values("p_hr", ascending=False)

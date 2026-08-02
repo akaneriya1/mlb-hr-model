@@ -954,3 +954,49 @@ differs between candidates; treat directionally.
   val-fit isotonic, at `data/models/research/candidate/`.
 - **NO promotion, NO retraining through the present, NO further test
   passes — awaiting authorization.**
+
+---
+
+## Phase 1 decision (2026-08-01, pre-registered protocol, executed mechanically)
+
+Paired bootstrap on the completed test pass, blocked by game DATE
+(within-day outcomes correlated), 10,000 resamples, seed 42. Both
+frozen artifacts re-scored and REPRODUCTION ASSERTED first: production
+0.34729 / candidate 0.34718, exact to the reported values (analysis of
+the completed pass; no new evaluation). d = candidate - production:
+
+| metric | mean d | 95% CI | excludes 0? |
+|---|---|---|---|
+| **log loss (the gate)** | -0.00010 | [-0.00029, +0.00008] | **NO** |
+| Brier | -0.00004 | [-0.00010, +0.00001] | no |
+| AUC | +0.00076 | [-0.00008, +0.00159] | no |
+| top-5 hit rate | -0.00001 | [-0.00907, +0.00907] | no (not a gate) |
+| top-10 hit rate | -0.00287 | [-0.00931, +0.00358] | no (not a gate) |
+| top-20 hit rate | -0.00008 | [-0.00384, +0.00372] | no (not a gate) |
+
+(759 test dates; log loss/Brier/top-K decomposed per date and
+resampled exactly; AUC per resample via date-multiplicity-weighted
+rank-sum with midrank ties. Full JSON:
+`data/reports/decision_bootstrap.json`.)
+
+**DECISION: SHELVE** — the dlogloss CI includes zero. Executed branch:
+
+- Production untouched (artifact + routine identical; verified
+  `train_data_end` 2026-07-31, config `97a4a8501759`).
+- `p_candidate` shadow column added to the daily predict CSV: the
+  frozen ensemble candidate scored alongside production every day,
+  never used for ranking/sleepers/market edges, degrades to NaN if the
+  artifact is absent. The ensemble idea is to be RE-EVALUATED at a
+  future scheduled retrain against the accumulated shadow data.
+- README runbook updated (shadow column meaning; weekly retrain leaves
+  the candidate frozen at its <=2022/2023 vintage by design).
+- Today's predict re-run end-to-end with the shadow: 270 batters, five
+  deployment sanity checks PASS — (1) p_hr range 0.009-0.289;
+  (2) sum p_hr 33.1 vs ~31.3 expected; (3) board top-5 = Schwarber,
+  Acuna, Ohtani, Olson, Valdez; (4) lineups all posted,
+  starter_known 100%; (5) production meta current. Shadow column 100%
+  populated, corr(p_hr, p_candidate) 0.957, candidate sums slightly
+  hotter (34.4) — consistent with its 2023-vintage calibration; this
+  is exactly what the shadow comparison will measure.
+
+Phase 1 CLOSED per protocol.
