@@ -1285,3 +1285,40 @@ z90 -1.50096, g 0.90). Production untouched.
   rests on T2 (top-decile calibration / Q5 overshoot).
 - NO test pass has been run. NO promotion. Production and the
   p_candidate shadow untouched all phase.
+
+---
+
+## Phase 2 amendments on approval (recorded verbatim, 2026-08-02, before the test pass)
+
+> Approved with amendments — record these in OVERNIGHT_REPORT.md before
+> the test pass. Pooled-g shipping rule is blessed (per-fold top-decile
+> ECE on ~900 rows is too noisy to tune on; pooled is the correct
+> estimator). Group P stays shelved per the gate, with a recorded
+> contingency: it is the designated next candidate if the calibrator
+> underdelivers on test. The half-life null result stands as the
+> measured answer on recency weighting.
+>
+> Test pass (ONE pass, three scored configurations of the same
+> predictions): (1) seed-42 base(491) research model + control single
+> isotonic; (2) same model + iso_top_shrink(g=0.90); (3) production
+> reference as context. Report full Stage-9 metrics for all three;
+> paired date-blocked bootstrap CIs (Phase-1 machinery) on (2)-(1) for
+> log loss, Brier, top-decile ECE, and Q5 overshoot (market join);
+> market scorecard rerun for (2); top-decile ECE and Q5 front and
+> center.
+>
+> Pre-registered promotion rule, applied mechanically to (2) vs (1):
+> promote the procedure iff test top-decile ECE improves by >=0.0017
+> (half the pooled-val improvement) AND d test log loss <= +0.0001 AND
+> Q5 overshoot does not worsen. If promoted: do NOT swap any model
+> artifact — re-derive the shrinkage inside production's calibration
+> stage (tune g by pooled top-decile ECE on production's existing
+> temporal-block OOF predictions, same recipe), persist as a versioned
+> calibrator update with the old one preserved, re-run today's predict
+> with the five standard sanity checks plus before/after top-25
+> comparison, update the runbook so weekly retrains re-tune g
+> automatically, commit. If not promoted: report and stop; group P
+> becomes the recorded next candidate.
+>
+> Hard stop after either branch. No further research initiatives
+> without authorization.
