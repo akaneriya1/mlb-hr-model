@@ -1322,3 +1322,87 @@ z90 -1.50096, g 0.90). Production untouched.
 >
 > Hard stop after either branch. No further research initiatives
 > without authorization.
+
+---
+
+## Phase 2 final evaluation — ONE frozen-test pass, three configurations (2026-08-02)
+
+Full report: `data/reports/phase2_final_eval.md` (+ .json). 89,082 test
+rows over 419 dates, scored once; production reference reproduced
+exactly (0.34729) before anything else. Market join 79,226 (88.9%).
+
+| config | log loss | Brier | AUC | ECE | top-dec ECE | Q5 overshoot | top5/10/20 |
+|---|---|---|---|---|---|---|---|
+| (1) ctl single isotonic | 0.34723 | 0.10008 | 0.6326 | 0.00996 | 0.01836 | +0.0301 | .2473/.2220/.2081 |
+| (2) iso_top_shrink g=0.90 | **0.34715** | **0.10004** | 0.6326 | **0.00942** | **0.01221** | **+0.0285** | .2473/.2220/.2081 |
+| (3) production reference | 0.34729 | 0.10010 | 0.6326 | 0.01065 | 0.02077 | +0.0289 | .2511/.2320/.2057 |
+
+Paired date-blocked bootstrap (10,000 resamples, seed 42), (2)−(1):
+
+| metric | mean delta | 95% CI | excludes 0? |
+|---|---|---|---|
+| log loss | -0.00009 | [-0.00012, -0.00005] | **YES** |
+| Brier | -0.00004 | [-0.00005, -0.00002] | **YES** |
+| top-decile ECE | -0.00524 | [-0.00544, -0.00505] | **YES** |
+| Q5 overshoot | -0.00144 | [-0.00267, -0.00024] | **YES** |
+
+Promotion gates (mechanical): top-decile ECE -0.00615 vs gate -0.0017
+**PASS**; d log loss -0.00008 vs slack +0.0001 **PASS**; Q5 -0.0016,
+not worse, **PASS**. **DECISION: PROMOTE.** Top-K rows are identical
+between (1) and (2) — the shrinkage is monotone, so rankings cannot
+move by construction; the procedure buys top-end LEVEL honesty only.
+Incidentally (2) also beats the production reference on test log loss
+(0.34715 vs 0.34729) and nearly matches its Q5. Market scorecard for
+(2): model 0.35535 vs closing consensus 0.35793 log loss on the joined
+subset — the margin over the market is intact after shrinkage.
+
+## Phase 2 promotion executed (per amendment; no model artifact swapped)
+
+- **g re-derived on production's own OOF** (446,670 rows through
+  2026-07-31, same temporal-block folds, pooled top-decile ECE):
+  the curve is again V-shaped with the SAME argmin — g curve
+  .60→.00759, .70→.00501, .80→.00239, .85→.00107, **.90→.00027**,
+  .95→.00161, 1.00→.00297. Independent confirmation of the research
+  split's g=0.90 on production data.
+- **Versioned calibrator update**: `production/calibrator.pkl` is now
+  `TopShrinkCalibrator` (isotonic component = the EXISTING production
+  isotonic, reused object; thresh 0.1902 = OOF raw p90, z90, g=0.90);
+  the old artifact is preserved byte-for-byte as
+  `production/calibrator_v1_isotonic.pkl`; provenance in
+  `production/meta.json` under `calibrator_update`.
+- **Incident (1 strike, fixed, verified)**: the first promotion ran
+  `calibration.py` as `__main__`, so the pickled instance referenced
+  `__main__.TopShrinkCalibrator` and the predict CLI failed to unpickle
+  it (crashed BEFORE writing any CSV; nothing was lost). Fixed by
+  constructing the object through its canonical import path; v1 was
+  restored first, promotion re-run, and a fresh-process unpickle now
+  resolves `hrmodel.model.calibration.TopShrinkCalibrator` correctly.
+- **Weekly retrains re-tune g automatically**: `retrain-production` now
+  calls `calibration.build_top_shrink` on each retrain's pooled OOF
+  (same recipe), ships the TopShrink calibrator, persists the plain
+  isotonic alongside, and records the g curve in meta. README runbook
+  updated (including the sentinel: g at a grid edge after a retrain
+  warrants a look before trusting the artifact).
+- **Today's predict re-run end-to-end on v2**: 270 batters; five
+  standard sanity checks PASS — (1) p_hr range [0.009, 0.278];
+  (2) sum p_hr 33.2 vs ~31-34 expected; (3) board top-5 = Alvarez,
+  Ohtani, Contreras, Schwarber, Moniak; (4) starter_known 100%;
+  (5) meta current (train_data_end 2026-07-31) + calibrator v2 g=0.90.
+- **Before/after comparison, honestly labeled**: the before (v1) and
+  after (v2) CLI runs are ~2h apart and the CLI fetches lineups/weather
+  live, so their CSVs differ by DATA DRIFT as well as the calibrator
+  (267/270 rows matched; some p_hr moved UP with posted lineups — not
+  a calibrator effect). The calibrator-only claim is verified two ways:
+  frozen-test top-K identical between (1) and (2), and a 20,000-point
+  functional check of v2 vs v1 on identical raw inputs — equal below
+  thresh, pure shrink above (max -0.0355), monotone. Top-25 of the
+  final board: order plausible, top-end levels shrunk by up to -0.031
+  (Schwarber 0.283→0.252), sum p_hr 33.32→33.23.
+
+## HARD STOP (Phase 2 closed)
+
+Promotion branch complete and committed. Group P (park-spray xHR +
+pull-air + FB-EV + squared-up + age) remains shelved and is the
+RECORDED NEXT CANDIDATE per the amendment. The half-life null result
+stands as the measured answer on recency weighting. No further research
+initiatives without authorization.

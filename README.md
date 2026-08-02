@@ -138,7 +138,22 @@ built slates, refits the 5 temporal-fold cross-fit calibrator, retrains on
 overwrites `production/` (model + calibrator + feature list + config hash +
 `train_data_end` in `meta.json`). Check the logged pooled OOF ECE (overall
 and top-decile) after each retrain; drift above ~0.015 overall warrants
-investigation before trusting the new artifact. The weekly retrain does NOT
+investigation before trusting the new artifact.
+
+Since 2026-08-02 the shipped calibrator is **v2: isotonic + top-end logit
+shrinkage** (`model/calibration.py`, `TopShrinkCalibrator`): calibrated
+logits above the raw p90 are shrunk by a scalar `g`, **re-tuned
+automatically at every retrain** by pooled held-out top-decile ECE over
+the same temporal folds (per-fold tuning is too noisy; pooled-g rule
+blessed at Phase 2 review). Shrinkage is monotone, so rankings, top-K
+picks, and sleepers are unchanged by construction — only top-end
+probability LEVELS move. Frozen-test evidence:
+`data/reports/phase2_final_eval.md` (top-decile ECE 0.01221 vs 0.01836
+single-isotonic control; all paired bootstrap CIs exclude zero). The
+plain isotonic is persisted alongside as `calibrator_v1_isotonic.pkl`;
+check the logged `g` after each retrain — historical values ~0.85-0.90,
+a sudden move to the grid edge (0.60 or 1.00) warrants a look at the
+OOF top decile before trusting the artifact. The weekly retrain does NOT
 touch the shadow candidate (`research/candidate/` stays frozen at its
 <=2022/2023 vintage by design — its shadow comparison is against a fixed
 reference); at a future scheduled retrain, evaluate the accumulated

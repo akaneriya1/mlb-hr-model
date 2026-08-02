@@ -97,6 +97,18 @@ def retrain_production() -> dict:
     oof_ll = log_loss(y, np.clip(cal, 1e-6, 1 - 1e-6))
     oof_auc = roc_auc_score(y, oof)
 
+    # Phase 2 (2026-08-02): top-end logit shrinkage above the raw p90,
+    # g re-tuned every retrain by pooled held-out top-decile ECE over
+    # the SAME temporal folds (calibration.tune_g_pooled — the blessed
+    # pooled-g recipe; frozen-test evidence in phase2_final_eval.md).
+    # Monotone, so rankings/top-K are unchanged by construction.
+    from hrmodel.model.calibration import build_top_shrink
+    calibrator, shrink_info = build_top_shrink(oof, y, fold, iso_full=iso)
+    log.info("top-shrink calibrator: g %.2f (pooled eceT curve min %.5f, "
+             "identity %.5f)", shrink_info["g"],
+             min(shrink_info["g_curve_pooled_eceT"].values()),
+             shrink_info["g_curve_pooled_eceT"]["1.00"])
+
     # Honest calibration estimate: the production calibrator is fit on ALL
     # pooled OOF (in-sample ECE against it is ~0 by construction), so ECE
     # is measured with leave-one-fold-out calibrators — fit isotonic on the
@@ -125,7 +137,9 @@ def retrain_production() -> dict:
     d.mkdir(parents=True, exist_ok=True)
     mfinal.save_model(str(d / "model.txt"))
     with open(d / "calibrator.pkl", "wb") as f:
-        pickle.dump(iso, f)
+        pickle.dump(calibrator, f)
+    with open(d / "calibrator_v1_isotonic.pkl", "wb") as f:
+        pickle.dump(iso, f)  # plain isotonic kept alongside for reference
     (d / "features.json").write_text(json.dumps(feats))
     cfg_hash = hashlib.sha256(json.dumps(
         {"cfg": params, "alpha": 1.0, "features": feats}, sort_keys=True
@@ -142,7 +156,12 @@ def retrain_production() -> dict:
         "ece_method": "leave-one-fold-out cross-fit calibrators",
         "config_hash": cfg_hash,
         "trained_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "calibration": "isotonic on pooled 5-fold temporal-block OOF predictions",
+        "calibration": ("isotonic on pooled 5-fold temporal-block OOF "
+                        "predictions + top-end logit shrinkage (g re-tuned "
+                        "per retrain by pooled held-out top-decile ECE)"),
+        "calibrator_update": {"version": 2, "procedure": "iso_top_shrink",
+                              **shrink_info,
+                              "evidence": "data/reports/phase2_final_eval.md"},
     }
     (d / "meta.json").write_text(json.dumps(meta, indent=1))
     log.info("production model saved to %s (data through %s)", d, meta["train_data_end"])
