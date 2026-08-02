@@ -891,3 +891,66 @@ AUC vs LightGBM). Isotonic calibrator fit on the ensemble's val
 predictions. Candidate persisted to
 `data/models/research/candidate/` (3 models + calibrator + features +
 meta). Proceeding to the single frozen-test pass (hard stop #2).
+
+---
+
+## Phase 1 final evaluation — ONE frozen-test pass (HARD STOP #2)
+
+Full report: `data/reports/final_eval_phase1.md` (+ .json). Test
+2024-2025 (89,082 rows) scored exactly once with the ensemble
+candidate; `final_eval.py` refuses reruns without --force. The module
+guards against accidental test iteration by construction.
+
+### Targets
+
+| target | candidate | production reference | verdict |
+|---|---|---|---|
+| T1 test log loss | **0.34718** | 0.34729 | **PASS** (-0.00011) |
+| T2 Q5 overshoot | **+0.0281** | +0.029 | **PASS** (marginal, -0.0009) |
+| T2 top-decile \|conf-acc\| | +0.0258 | n/r for alpha=1.0 | see note |
+| overall ECE | 0.01078 | 0.0103 (alpha=0.8 artifact) | slightly worse |
+| T3 test AUC (stretch) | **0.6333** | target 0.6317 (blend) | **PASS** |
+
+Honest reading: T1 and T3 pass cleanly — notably **the market-blind
+ensemble's AUC 0.6333 exceeds the model+market blend target 0.6317**
+(and production's 0.6326). T2 passes as pre-registered (Q5 overshoot
+0.0281 vs 0.029) but the margin is small and the calibration picture
+is mixed: overall ECE 0.01078 vs the alpha=0.8 artifact's 0.0103, and
+the top-decile confidence gap (+0.0258) has no directly comparable
+production number (Stage 9 did not record it for the alpha=1.0
+ablation). The ensemble's gains are discrimination-led, not
+calibration-led.
+
+### Stage-9-style metrics
+
+Log loss 0.34718 | Brier 0.10006 | AUC 0.6333 | ECE 0.01078. Beats all
+four baselines on all three headline metrics. Top-K daily hit rates:
+top-5 0.2511 (prod 0.2587), top-10 0.2291 (0.2289), top-20 0.2056
+(0.2071) — mixed vs production, slightly worse at the extremes of the
+daily ranking despite the better global log loss/AUC. Slices stable
+(month AUC 0.61-0.68, Coors 0.630, rookies 0.615, vs LHP 0.637).
+
+### Market scorecard rerun (88.9% joined)
+
+Model 0.35538 log loss vs closing consensus 0.35793 (production
+candidate was 0.35550) — the margin over the market widened slightly.
+50/50 blend AUC 0.6320. Divergence: the model still wins Q1 decisively
+(realized 0.086 vs market 0.123) and now nearly breaks even on its Q5
+overshoot (model 0.1689 vs realized 0.1408). Flat-stake sim (same
+BACKTEST caveats as step 4 — best-price availability assumed): morning
+ROI +8.8% at 4pp [CI +0.1%, +17.8%] and +16.6% at 6pp [+1.2%, +31.4%]
+— unlike production's run, these two CIs now exclude zero, though the
+2pp threshold does not (+2.0% [-3.0%, +6.8%]) and bet-set composition
+differs between candidates; treat directionally.
+
+### State at HARD STOP #2
+
+- Production serving artifacts untouched all phase; predict/collect-odds
+  routine unaffected.
+- Research feature groups C/A/B: built, leakage-audited (5 new tests,
+  29/29 total), and NOT in the final candidate (Amendment 1 mechanical
+  decision: base 491).
+- Final candidate = 3-family logit-average ensemble on base(491),
+  val-fit isotonic, at `data/models/research/candidate/`.
+- **NO promotion, NO retraining through the present, NO further test
+  passes — awaiting authorization.**
