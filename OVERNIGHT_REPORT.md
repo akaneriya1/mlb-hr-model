@@ -817,3 +817,43 @@ Observations reported as-is (rule outcome not overridden):
 pre-registered protocol the surviving feature set is the base(491);
 the ensemble step, if authorized, would run on that set unless the
 gate decision is explicitly revisited.
+
+---
+
+## Amendment 1 to the Phase 1 protocol (recorded verbatim, 2026-08-01, before any deciding runs)
+
+> Amendment 1 to the Phase 1 protocol — record this verbatim in
+> OVERNIGHT_REPORT.md before running anything. The original
+> sequential-marginal keep rule was mis-designed on my end: it cannot
+> detect a feature set that only works jointly, which is what the
+> ladder shows. It is amended once, openly, with the new rule fixed
+> before the deciding runs; frozen test remains the single final
+> arbiter and hard stop #2 is unchanged.
+>
+> Run 10 fresh seeds on exactly three configurations, nothing else:
+> base(491); base+A+B8 (leave-C-out — C contributed ~nothing to log
+> loss and was the only group to worsen the Q5 overshoot); and full
+> +C+A+B8. Report per-seed values, means, and the standard error of
+> each configuration's mean difference vs base.
+> Pre-registered decision rule, applied mechanically: select the
+> configuration with the best mean val log loss iff (i) it beats base
+> by >=0.0002 mean AND the gap is >=2.5x the standard error of the
+> seed-mean difference, and (ii) it does not worsen both top-decile
+> ECE and val-Q5 overshoot relative to base. If no configuration
+> passes both, proceed with base(491). No further combinations, no
+> further relitigation either way.
+>
+> Then continue exactly as originally specified: ensemble stage
+> (LightGBM + XGBoost + CatBoost, val early stopping, averaged logits,
+> single isotonic calibration on val) on the selected set,
+> ensemble-vs-best-single comparison on val, then hard stop #2 — one
+> frozen-test pass with full Stage-9 metrics plus the market scorecard
+> rerun with bootstrap CIs, and no promotion or retraining without
+> authorization.
+
+Implementation notes fixed before running: fresh seeds = 100..109
+(disjoint from the ladder's 42-44); the SE of each configuration's
+mean difference vs base is computed from the 10 PAIRED per-seed
+differences (same seed, same data): SE = sd(diffs, ddof=1)/sqrt(10);
+"does not worsen both" = fails only if top-decile ECE AND Q5 overshoot
+are both strictly worse than base's mean.
