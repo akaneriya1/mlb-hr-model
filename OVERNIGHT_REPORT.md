@@ -1133,3 +1133,42 @@ scorecard rerun, top-decile ECE and Q5 overshoot front and center.
 HARD STOP #2 after the report; no promotion without authorization.
 Overnight protocol: commit at boundaries, append everything,
 record-before-overwrite, three strikes then stop.
+
+### Park-spray xHR sub-model — BUILT + validated (axis 1a)
+
+928,713 tracked BBE <=2022 (train max date 2022-11-05, inside the
+boundary), 48 slate venues, frozen best_iter 320, 5 fold models + frozen
+persisted with meta. **OOF AUC under the actual venue 0.99495 vs 0.99322
+for the neutral xHR** — venue conditioning adds real discrimination on
+held-out <=2022 BBE. External validity: per-season sum of actual-venue
+scores vs actual HR within 1.3% for all cross-fit (<=2022) seasons;
+mean score for the SAME batted balls under Coors 0.054 vs neutral 0.046
+(+17%) and Oakland Coliseum 0.038 (-18%) — the famous park effects, in
+the right directions. Frozen-model years drift as the pre-registered
+era caveat predicted (2023 -3.6%, 2025 +7.5% — the 2022-frozen mapping
+meets a different ball): absorbed downstream by the trailing-league
+shrinkage, and the park GAIN differential is level-robust by
+construction. corr(actual-venue score, neutral) = 0.97.
+
+### Group P side-tables — BUILT + validated (axis 1 b-e)
+
+All 11 seasons, 446,670 rows, 21 columns, keys unique, row counts match
+slates exactly. Streams: 1,390,970 tracked BBE (park), 1,407,807 BBE
+(pull-air/FB-EV), 1,032,830 tracked swings 2023-ASB+ (squared-up),
+2,290 birthdates fetched from StatsAPI (0 missing). Sanity battery ALL
+PASS: park_xhr_400 coverage 99.99%, range [0.005, 0.175], park_gain
+mean +0.0001 (centered), 2023 mean gain at Coors +0.0043 / Oakland
+-0.0065; pull_air_400 mean 0.157 of BBE; fb_ev_400 mean 91.9 mph, p90
+104.5 (p90 >= mean everywhere); squared-up/swing mean 0.239 in 2024
+(Savant ~24-26%), all-NaN 2016-2022 and pre-ASB 2023 (24,426 rows),
+100% populated after; age [19.6, 45.4] mean 28.6, coverage 100%.
+
+Leakage verification of the NEW event streams: brute-force
+recomputation (window sum + trailing-365d league shrinkage, strictly
+before first pitch) reproduced the built features EXACTLY —
+p2_pull_air_400 150/150 rows, p2_park_xhr_400 30/30 rows, max diff 0.0.
+(A first run of the checker showed 0/150 — that was a tz bug in the
+CHECKER's league-rate lookup, fixed and noted for honesty; the built
+features never changed.) Full battery: **31/31 PASS** including the two
+new park boundary tests (metadata boundary; frozen-model reproduction
+of stored 2024 scores). Existing tests untouched.

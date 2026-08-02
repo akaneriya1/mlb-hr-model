@@ -84,6 +84,69 @@ def test_embed_season_artifacts_boundary():
     assert checked >= 8, "too few embedding artifacts audited"
 
 
+def test_park_xhr_artifact_boundary():
+    meta_path = config.MODELS_DIR / "research" / "park_xhr" / "meta.json"
+    if not meta_path.exists():
+        pytest.skip("park_xhr artifacts not built yet")
+    meta = json.loads(meta_path.read_text())
+    assert meta["train_end_season"] == config.TRAIN_END_SEASON
+    tmax = pd.Timestamp(meta["train_max_date"])
+    assert tmax < _season_start(config.VAL_SEASON), (
+        f"park_xhr train max date {tmax} not before val season start")
+    assert tmax.year <= config.TRAIN_END_SEASON
+    assert len(meta["venues"]) >= 30
+
+
+def test_park_xhr_frozen_reproduces_future_scores():
+    """Stored 2023+ scores must reproduce from the frozen <=2022 model file
+    — guards against an accidental refit-with-future-data ever landing in
+    the scores parquet."""
+    import duckdb
+    import lightgbm as lgb
+
+    from hrmodel.build.park_xhr import FEATURES, MODEL_DIR, SCORES_PATH
+    from hrmodel.build.pa import pa_path
+
+    season = config.TEST_SEASONS[0]
+    if not (SCORES_PATH.exists() and (MODEL_DIR / "frozen.txt").exists()
+            and pa_path(season).exists()):
+        pytest.skip("park_xhr artifacts not built yet")
+    meta = json.loads((MODEL_DIR / "meta.json").read_text())
+    venues = meta["venues"][:5] + meta["venues"][-2:]
+
+    con = duckdb.connect()
+    phys = con.execute(
+        f"""
+        SELECT game_pk, at_bat_number, batter,
+               launch_speed, launch_angle,
+               abs(spray_angle) AS abs_spray,
+               spray_angle AS spray_field,
+               CAST(is_pulled AS TINYINT) AS pull_flag,
+               season
+        FROM read_parquet('{pa_path(season)}')
+        WHERE is_bbe AND is_tracked_bbe AND launch_angle IS NOT NULL
+        USING SAMPLE 20000 ROWS (reservoir, 42)
+        """
+    ).df()
+    stored = pd.read_parquet(
+        SCORES_PATH,
+        columns=["game_pk", "at_bat_number", "batter", "season"]
+        + [f"pv_{v}" for v in venues])
+    stored = stored[stored["season"] == season].drop(columns=["season"])
+    j = phys.merge(stored, on=["game_pk", "at_bat_number", "batter"],
+                   how="inner")
+    assert len(j) > 10000
+    frozen = lgb.Booster(model_file=str(MODEL_DIR / "frozen.txt"))
+    X = j[[c for c in FEATURES if c != "venue_id"]].copy()
+    for v in venues:
+        X["venue_id"] = np.int32(v)
+        pred = frozen.predict(X[FEATURES])
+        # stored as float32; 1e-5 bounds storage rounding only
+        assert np.allclose(pred, j[f"pv_{v}"].to_numpy(), atol=1e-5), (
+            f"stored 2023+ scores for venue {v} do not reproduce from the "
+            "frozen model")
+
+
 # ---------------------------------------------------------------------------
 # 2. Refit-and-compare one season from raw physics
 # ---------------------------------------------------------------------------
