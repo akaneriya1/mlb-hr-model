@@ -45,6 +45,18 @@ log = logging.getLogger(__name__)
 app = typer.Typer(add_completion=False)
 
 
+def resolve_date(date: str | None) -> str:
+    """'today'/'yesterday'/None -> real ISO dates; anything else must BE
+    an ISO date. (The literal string 'today' used to reach the MLB
+    schedule API as startDate=today and 400 — 2026-08-02 ops fix.)"""
+    today = dt.date.today()
+    if date is None or date.strip().lower() == "today":
+        return today.isoformat()
+    if date.strip().lower() == "yesterday":
+        return (today - dt.timedelta(days=1)).isoformat()
+    return dt.date.fromisoformat(date.strip()).isoformat()
+
+
 # ---------------------------------------------------------------------------
 # Refresh
 # ---------------------------------------------------------------------------
@@ -316,6 +328,7 @@ def _join_market(feats_df: pd.DataFrame, date: str) -> pd.DataFrame:
 def predict_date(date: str, refresh: bool = False,
                  model_subdir: str | None = None,
                  min_prob: float = 0.08) -> Path:
+    date = resolve_date(date)
     if refresh:
         refresh_data()
     games, posted = fetch_day(date)
@@ -427,6 +440,14 @@ def predict_date(date: str, refresh: bool = False,
     config.PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = config.PREDICTIONS_DIR / f"{date}.csv"
     result[out_cols].to_csv(out_path, index=False)
+    # every run also lands a timestamped archive copy so re-runs never
+    # destroy a prior board (2026-08-02 ops fix)
+    archive_dir = config.PREDICTIONS_DIR / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now().strftime("%H%M")
+    archive_path = archive_dir / f"{date}T{stamp}.csv"
+    result[out_cols].to_csv(archive_path, index=False)
+    log.info("archived run copy: %s", archive_path)
 
     top25 = result.head(25)[["batter_name", "team", "opponent", "starter_name",
                              "park", "p_hr", "lineup_projected"]].copy()

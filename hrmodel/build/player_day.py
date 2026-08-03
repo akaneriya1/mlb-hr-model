@@ -233,19 +233,67 @@ def game_actual_max_date() -> pd.DataFrame:
 
 
 def batter_events(force: bool = False) -> pd.DataFrame:
-    """Cached per-PA batter event stream with atoms (ts leak-adjusted)."""
+    """Cached per-PA batter event stream with atoms (ts leak-adjusted).
+
+    Rebuilds SEASON-BY-SEASON with incremental parquet writes: the old
+    all-seasons-at-once materialization peaked at several GB and swapped
+    the machine under memory pressure (2026-08-02 ops fix). The stream is
+    written to a ``.tmp`` file and atomically renamed, so a killed rebuild
+    can never leave a partial cache behind.
+    """
+    import os
+
+    import pyarrow as pyar
+    import pyarrow.parquet as pq
+
     path = EVENTS_DIR / "batter_events.parquet"
     if path.exists() and not force:
         return pd.read_parquet(path)
-    pa = load_pa_with_xhr()
-    df = _add_atoms(pa)
-    df = adjust_event_ts(df, df["game_date"])
+    seasons = _seasons_with_pa()
+    games = game_index()[["game_pk", "ts"]]
+    xhr_path = config.INTERIM_DIR / "xhr" / "bbe_scores.parquet"
     keep = ["batter", "pitcher", "game_pk", "at_bat_number", "ts", "season",
             "stand", "p_throws", "home_flag"] + _ATOM_COLS
-    df = df[keep].rename(columns={"at_bat_number": "seq"})
     path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(path, index=False)
-    return df
+    tmp = path.parent / (path.name + ".tmp")
+    con = duckdb.connect()
+    writer, schema, total = None, None, 0
+    try:
+        for i, season in enumerate(seasons, 1):
+            if xhr_path.exists():
+                df = con.execute(
+                    f"""
+                    SELECT p.*, x.xhr
+                    FROM read_parquet('{pa_path(season)}') p
+                    LEFT JOIN read_parquet('{xhr_path}') x
+                      USING (game_pk, at_bat_number)
+                    """).df()
+            else:
+                df = con.execute(
+                    f"SELECT p.*, CAST(NULL AS DOUBLE) AS xhr "
+                    f"FROM read_parquet('{pa_path(season)}') p").df()
+            df = df.merge(games, on="game_pk", how="inner")
+            df = _add_atoms(df)
+            df = adjust_event_ts(df, df["game_date"])
+            df = df[keep].rename(columns={"at_bat_number": "seq"})
+            tbl = pyar.Table.from_pandas(df, preserve_index=False)
+            if writer is None:
+                schema = tbl.schema
+                writer = pq.ParquetWriter(tmp, schema, compression="zstd")
+            else:
+                tbl = tbl.cast(schema)
+            writer.write_table(tbl)
+            total += len(df)
+            log.info("batter_events rebuild: season %s written "
+                     "(%d PAs; %d total; %d/%d seasons)", season, len(df),
+                     total, i, len(seasons))
+            del df, tbl
+    finally:
+        if writer is not None:
+            writer.close()
+    os.replace(tmp, path)
+    log.info("batter_events rebuild: %d PAs -> %s", total, path)
+    return pd.read_parquet(path)
 
 
 def _ev_p90(out: pd.DataFrame, prefix: str, windows: tuple[int, ...]) -> None:

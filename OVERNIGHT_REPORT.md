@@ -1399,6 +1399,28 @@ subset — the margin over the market is intact after shrinkage.
   final board: order plausible, top-end levels shrunk by up to -0.031
   (Schwarber 0.283→0.252), sum p_hr 33.32→33.23.
 
+## Ops fixes after first solo runs (2026-08-02 evening)
+
+1. **Memory**: `batter_events` rebuild now processes season-by-season
+   with incremental parquet writes (peak RSS ~2.0 GB observed vs the
+   multi-GB+swap all-at-once materialization), logs one progress line
+   per season, and writes to `.tmp` + atomic rename so a killed rebuild
+   can never leave a partial cache.
+2. **Archive copies**: every predict run also writes
+   `predictions/archive/{date}T{HHMM}.csv` — re-runs no longer destroy
+   prior boards. First archive: `2026-08-02T2134.csv`.
+3. **Date parsing**: `--date today`/`yesterday` resolve to real ISO
+   dates inside `predict_date` (the literal "today" previously hit the
+   schedule API and 400'd); `tests/test_predict_cli.py` covers
+   today/yesterday/ISO/invalid (4 tests, green).
+
+Post-force-kill cache audit: all 7 event/zone parquets opened clean
+(the killed run died before its end-of-run write; nothing partial).
+Verification run `predict --date today --refresh` end-to-end: exit 0,
+**wall 2h40m** (CPU-bound in the monthly zone rebuild — sys time 46s,
+no swap), all three tables printed (top-25 board, sleepers, market
+comparison with 84 live rows), 270 batters, archive copy landed.
+
 ## HARD STOP (Phase 2 closed)
 
 Promotion branch complete and committed. Group P (park-spray xHR +
