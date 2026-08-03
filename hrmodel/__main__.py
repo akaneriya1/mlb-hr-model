@@ -55,12 +55,26 @@ def collect_odds(date: str = typer.Option(None, "--date")) -> None:
     collect(date)
 
 
+@app.command("rebuild-zones")
+def rebuild_zones() -> None:
+    """Rebuild the monthly zone/arsenal surfaces (multi-hour; decoupled
+    from the daily predict --refresh path, 2026-08-02 ops fix)."""
+    from hrmodel.build import zonefit
+
+    zonefit.build_cell_tables(force=True)
+    zonefit.batter_class_events(force=True)
+
+
 @app.command("retrain-production")
 def retrain_production() -> None:
-    """Weekly production retrain: alpha=1.0 on all built slate data,
-    isotonic calibration cross-fit on 5 temporal folds."""
+    """Weekly production retrain: rebuild zone surfaces, then alpha=1.0
+    on all built slate data, isotonic + top-shrink calibration cross-fit
+    on 5 temporal folds (g re-tuned automatically)."""
+    from hrmodel.build import zonefit
     from hrmodel.model.production import retrain_production as _retrain
 
+    zonefit.build_cell_tables(force=True)
+    zonefit.batter_class_events(force=True)
     _retrain()
 
 

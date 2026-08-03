@@ -77,9 +77,36 @@ def refresh_data() -> None:
     log.info("refresh: rebuilding event caches...")
     pdy.batter_events(force=True)
     pdy.pitcher_game_events(force=True)
+    # Zone surfaces are NOT rebuilt here (2026-08-02 ops fix: the
+    # multi-hour surface rebuild landing inside the daily path made
+    # --refresh take 2h40m). They refresh with `rebuild-zones` /
+    # `retrain-production`; monthly-design surfaces on a weekly cadence.
+    _warn_stale_zones()
+
+
+ZONE_STALE_DAYS = 45
+
+
+def _warn_stale_zones() -> None:
     from hrmodel.build import zonefit
-    zonefit.build_cell_tables(force=True)
-    zonefit.batter_class_events(force=True)
+
+    paths = [zonefit.ZONE_DIR / "batter_cells.parquet",
+             zonefit.ZONE_DIR / "pitcher_cells.parquet",
+             zonefit.ZONE_DIR / "batter_class_games.parquet"]
+    missing = [p for p in paths if not p.exists()]
+    if missing:
+        log.warning("zone surfaces MISSING (%s) — run "
+                    "`python -m hrmodel rebuild-zones`",
+                    ", ".join(p.name for p in missing))
+        return
+    age = max((dt.datetime.now()
+               - dt.datetime.fromtimestamp(p.stat().st_mtime)).days
+              for p in paths)
+    if age > ZONE_STALE_DAYS:
+        log.warning("zone surfaces are %d days old (> %d) — run "
+                    "`python -m hrmodel rebuild-zones` (or the weekly "
+                    "retrain-production, which includes it)", age,
+                    ZONE_STALE_DAYS)
 
 
 def _score_new_bbe() -> None:

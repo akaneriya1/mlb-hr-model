@@ -132,7 +132,11 @@ uv run python -m hrmodel.build.slate                          # rebuild current-
 uv run python -m hrmodel retrain-production
 ```
 
-`retrain-production` redoes the production procedure end to end: loads all
+`retrain-production` first rebuilds the monthly zone/arsenal surfaces
+(multi-hour step, decoupled from the daily path on 2026-08-02: `predict
+--refresh` never rebuilds them anymore and instead WARNS when surfaces
+are older than 45 days; `rebuild-zones` runs the step standalone), then
+redoes the production procedure end to end: loads all
 built slates, refits the 5 temporal-fold cross-fit calibrator, retrains on
 100% of rows with `best_iter` scaled proportionally to the row count, and
 overwrites `production/` (model + calibrator + feature list + config hash +
