@@ -368,9 +368,106 @@ def _join_market(feats_df: pd.DataFrame, date: str) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Main entry
 # ---------------------------------------------------------------------------
+def _day_percentile(names: pd.Series, ps: pd.Series, date: str,
+                    lookback_days: int = 30, min_boards: int = 10) -> list:
+    """Today's p_hr as a percentile of the batter's own archived-board
+    values over the trailing window (same-day boards excluded; cheap:
+    reads only two columns per archive CSV)."""
+    import re
+
+    d0 = dt.date.fromisoformat(date)
+    lo = d0 - dt.timedelta(days=lookback_days)
+    prior: dict[str, list[float]] = {}
+    for p in sorted((config.PREDICTIONS_DIR / "archive").glob("*.csv")):
+        m = re.match(r"(\d{4}-\d{2}-\d{2})T\d{4}$", p.stem)
+        if not m:
+            continue
+        d = dt.date.fromisoformat(m.group(1))
+        if not (lo <= d < d0):
+            continue
+        try:
+            df = pd.read_csv(p, usecols=["batter_name", "p_hr"])
+        except Exception:  # noqa: BLE001 - a bad archive never blocks a board
+            continue
+        for n, v in zip(df["batter_name"], df["p_hr"]):
+            prior.setdefault(n, []).append(float(v))
+    out = []
+    for n, p_now in zip(names, ps):
+        vals = prior.get(n, [])
+        if len(vals) < min_boards:
+            out.append(np.nan)
+        else:
+            out.append(round(100.0 * float(np.mean([v <= p_now for v in vals])), 1))
+    return out
+
+
+def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
+                       subdir: str) -> None:
+    """Single-player card (fuzzy name match) instead of the standard
+    tables. Presentation only."""
+    import difflib
+
+    names = feats_df["batter_name"].fillna("").tolist()
+    low = [n.lower() for n in names]
+    q = player.strip().lower()
+    if q in low:
+        idx = low.index(q)
+    else:
+        sub = [i for i, n in enumerate(low) if q in n]
+        if len(sub) == 1:
+            idx = sub[0]
+        else:
+            close = difflib.get_close_matches(q, low, n=3, cutoff=0.6)
+            cand = sub or [low.index(c) for c in close]
+            if len(cand) == 1:
+                idx = cand[0]
+            elif cand:
+                raise SystemExit(f"ambiguous --player '{player}': "
+                                 + ", ".join(names[i] for i in cand[:5]))
+            else:
+                raise SystemExit(f"no batter matching '{player}' on the "
+                                 f"{date} board")
+    r = feats_df.iloc[idx]
+
+    def f(v, spec=".4f"):
+        return "—" if pd.isna(v) else format(v, spec)
+
+    roof = " (roof likely closed)" if r.get("roof_likely_closed") else ""
+    lines = [
+        f"\n===== {r['batter_name']} — {r['team']} vs {r['opponent']}, "
+        f"{date} (model: {subdir}) =====",
+        f"p_model      : {f(r['p_hr'])}   (shadow p_candidate {f(r['p_candidate'])})",
+        f"p_baseline   : {f(r['p_baseline'])}   vs_norm {f(r['vs_norm'], '+.2f')} pp"
+        f"   day_pctile {f(r['day_pctile'], '.1f')}",
+        f"lineup       : slot {f(r['lineup_slot'], '.0f')}"
+        f"{' (projected)' if r.get('lineup_projected') else ' (posted)'}"
+        f"   bats {r.get('b_side', '?')}",
+        f"starter      : "
+        f"{'UNKNOWN' if pd.isna(r.get('starter_name')) else r['starter_name']} "
+        f"({r.get('starter_hand', '?')}HP"
+        f"{', unconfirmed' if not r.get('starter_known') else ''})"
+        f"   platoon_adv {int(r.get('platoon_adv', 0))}",
+        f"park/weather : {r.get('park', '?')} | temp {f(r.get('temp_c'), '.0f')}C"
+        f" | RH {f(r.get('humidity_pct'), '.0f')}%"
+        f" | wind out {f(r.get('wind_out_mps'), '.1f')} cross "
+        f"{f(r.get('wind_cross_mps'), '.1f')} m/s"
+        f" | {f(r.get('pressure_hpa'), '.0f')} hPa{roof}",
+        "top factors  : " + str(r.get("top_factors", "")),
+    ]
+    if pd.notna(r.get("market_implied")):
+        lines.append(
+            f"market       : implied {f(r['market_implied'])} | edge "
+            f"{f(r['market_edge'], '+.4f')} | best Yes {f(r.get('market_best_price'), '.0f')}"
+            f" @{r.get('market_best_book', '?')} "
+            f"(snapshot {r.get('market_snapshot', '?')})")
+    else:
+        lines.append("market       : no odds joined for this batter")
+    print("\n".join(lines))
+
+
 def predict_date(date: str, refresh: bool = False,
                  model_subdir: str | None = None,
-                 min_prob: float = 0.08) -> Path:
+                 min_prob: float = 0.08, player: str | None = None) -> Path:
     date = resolve_date(date)
     if refresh:
         refresh_data()
@@ -473,8 +570,17 @@ def predict_date(date: str, refresh: bool = False,
     parks = park_table()[["venue_id", "name"]].rename(columns={"name": "park"})
     feats_df = feats_df.merge(parks, on="venue_id", how="left")
 
+    # presentation columns (2026-08-03): model-vs-own-norm in pp, and
+    # today's p as a percentile of the batter's trailing-30d archived
+    # boards (>= 10 prior boards, else blank)
+    feats_df["vs_norm"] = ((feats_df["p_hr"] - feats_df["p_baseline"])
+                           * 100).round(2)
+    feats_df["day_pctile"] = _day_percentile(feats_df["batter_name"],
+                                             feats_df["p_hr"], date)
+
     out_cols = ["batter_name", "team", "opponent", "starter_name", "park",
-                "p_hr", "p_candidate", "p_baseline", "lift",
+                "p_hr", "p_candidate", "p_baseline", "vs_norm",
+                "day_pctile", "lift",
                 "sleeper_rank"] + MARKET_COLS + [
                 "lineup_slot", "b_side", "starter_hand", "platoon_adv",
                 "lineup_projected", "starter_known", "top_factors"]
@@ -492,9 +598,18 @@ def predict_date(date: str, refresh: bool = False,
     result[out_cols].to_csv(archive_path, index=False)
     log.info("archived run copy: %s", archive_path)
 
+    if player:
+        _print_player_card(feats_df, player, date, subdir)
+        print(f"\nwrote {out_path} ({len(result)} batters)")
+        return out_path
+
     top25 = result.head(25)[["batter_name", "team", "opponent", "starter_name",
-                             "park", "p_hr", "lineup_projected"]].copy()
+                             "park", "p_hr", "vs_norm", "day_pctile",
+                             "lineup_projected", "top_factors"]].copy()
     top25["p_hr"] = top25["p_hr"].round(4)
+    # compact top-2 contribution reasons, sleeper-table style
+    top25["why"] = top25.pop("top_factors").map(
+        lambda s: "; ".join(str(s).split("; ")[:2]))
     print(f"\nTop 25 HR probabilities for {date} (model: {subdir}):\n")
     print(top25.to_string(index=True))
 
@@ -541,10 +656,13 @@ def main(
     model_subdir: str = typer.Option(None, "--model", help="production | best | ablation_alpha1 | live"),
     min_prob: float = typer.Option(0.08, "--min-prob",
                                    help="p_hr floor for the sleeper ranking"),
+    player: str = typer.Option(None, "--player",
+                               help="print a single-player card (fuzzy "
+                                    "name match) instead of the tables"),
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     predict_date(date or dt.date.today().isoformat(), refresh=refresh,
-                 model_subdir=model_subdir, min_prob=min_prob)
+                 model_subdir=model_subdir, min_prob=min_prob, player=player)
 
 
 if __name__ == "__main__":
