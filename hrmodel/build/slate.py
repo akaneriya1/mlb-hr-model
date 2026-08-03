@@ -195,10 +195,18 @@ def assemble(lineups: pd.DataFrame, games: pd.DataFrame, ctx: dict,
     rows["opponent"] = np.where(rows["is_home"] == 1, rows["away_team"], rows["home_team"])
     # opposing starter: probable, fall back to actual starter (documented:
     # the info a bettor had near game time for historical games)
-    prob = np.where(rows["is_home"] == 1, rows["away_probable_id"], rows["home_probable_id"])
-    actual = np.where(rows["is_home"] == 1, rows["away_starter_id"], rows["home_starter_id"])
-    rows["starter_id"] = pd.Series(prob).fillna(pd.Series(actual)).to_numpy()
-    rows["starter_known"] = pd.Series(rows["starter_id"]).notna().astype(int)
+    # dtype-preserving selection (np.where degrades nullable ints to
+    # object, which broke the starter_id merge on an all-projected
+    # night-before slate, 2026-08-03 bug); Int64 keeps the merge
+    # type-stable whether ids arrive as float64 (historical parquet)
+    # or Int64/NA (live schedule with unannounced probables)
+    prob = rows["away_probable_id"].where(rows["is_home"] == 1,
+                                          rows["home_probable_id"])
+    actual = rows["away_starter_id"].where(rows["is_home"] == 1,
+                                           rows["home_starter_id"])
+    rows["starter_id"] = pd.to_numeric(prob.fillna(actual),
+                                       errors="coerce").astype("Int64")
+    rows["starter_known"] = rows["starter_id"].notna().astype(int)
     rows = rows.rename(columns={"batter_id": "batter"})
 
     # hands

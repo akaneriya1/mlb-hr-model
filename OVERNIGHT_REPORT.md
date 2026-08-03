@@ -1445,6 +1445,19 @@ passively. The one-day live supplemental (2026-08-01, 270 rows) was
 overall dead-on (0.1224 vs 0.1222) with a ~1.3-sigma low-history hot
 day — exactly the noise that creates the impression. No changes made.
 
+**Night-before starter_id bug (2026-08-03, fixed)**: with 0 posted
+lineups and partially unannounced probables, `fetch_day` built id
+columns from dicts of None -> object dtype, and slate assembly's
+`np.where` starter block kept it object, crashing the merge against
+int64 pitcher hands. Fix: probable/starter id columns coerced to
+nullable Int64 at the source (`_coerce_probable_ids`; empty/unknown ->
+pd.NA) and the slate starter block rewritten dtype-preserving
+(`Series.where` + `astype("Int64")`); the existing unknown-starter
+fallback handles NA. Unit test added for the zero-posted-lineups case
+(5/5 green). Verified end-to-end: `predict --date 2026-08-03` exit 0,
+144 batters, 100% lineup_projected, starter_known 81% (the exact mixed
+case that crashed), shadow 100% populated.
+
 ## HARD STOP (Phase 2 closed)
 
 Promotion branch complete and committed. Group P (park-spray xHR +

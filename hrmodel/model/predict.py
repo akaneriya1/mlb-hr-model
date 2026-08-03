@@ -182,7 +182,23 @@ def fetch_day(date: str) -> tuple[pd.DataFrame, pd.DataFrame]:
                         "lineup_slot": slot,
                         "position": p.get("primaryPosition", {}).get("abbreviation"),
                     })
-    return pd.DataFrame(games), pd.DataFrame(lineups)
+    return _coerce_probable_ids(pd.DataFrame(games)), pd.DataFrame(lineups)
+
+
+PROBABLE_ID_COLS = ("home_probable_id", "away_probable_id",
+                    "home_starter_id", "away_starter_id")
+
+
+def _coerce_probable_ids(games: pd.DataFrame) -> pd.DataFrame:
+    """Nullable-Int64 id columns at the source: a night-before slate with
+    unannounced probables built these from dicts of None -> object dtype,
+    which crashed slate assembly's starter_id merge against int64
+    pitcher hands (2026-08-03 bug). Empty/unknown -> pd.NA; the existing
+    unknown-starter fallback handles NA downstream."""
+    for c in PROBABLE_ID_COLS:
+        if c in games.columns:
+            games[c] = pd.to_numeric(games[c], errors="coerce").astype("Int64")
+    return games
 
 
 def project_lineups(games: pd.DataFrame, have: pd.DataFrame,
