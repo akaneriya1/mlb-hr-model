@@ -1458,6 +1458,16 @@ fallback handles NA. Unit test added for the zero-posted-lineups case
 144 batters, 100% lineup_projected, starter_known 81% (the exact mixed
 case that crashed), shadow 100% populated.
 
+**Debut-window calibration diagnostic (read-only, 2026-08-03,
+`data/reports/debut_window_calibration.md`)**: month-bucket x
+career-PA-at-prediction cut on the same production OOF. True-debut
+hitters (<150 career PA) in Aug-Sep: gap -0.0004, CI [-0.0045,
++0.0036] — **the PPI/expansion call-up population is NOT
+underpredicted**; debut cells are flat in all three month buckets. Only
+CI excluding zero in the grid: early-career (150-600 PA) in Jun-Jul,
+-0.0042 [-0.0080, -0.0001] — marginal, midseason, wrong population, 1
+of 9 cells at 95% (multiple-comparisons caveat). No changes made.
+
 ## HARD STOP (Phase 2 closed)
 
 Promotion branch complete and committed. Group P (park-spray xHR +

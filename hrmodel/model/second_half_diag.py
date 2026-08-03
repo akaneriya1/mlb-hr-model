@@ -61,7 +61,8 @@ def _aligned_frame() -> pd.DataFrame:
     frames = [pd.read_parquet(slate_path(s),
                               columns=["batter", "game_pk", "official_date",
                                        "season", "team_id", "ts",
-                                       "b_hr_per_pa_750", "hr_binary"])
+                                       "b_hr_per_pa_750", "b_career_pa",
+                                       "hr_binary"])
               for s in range(config.SLATE_FIRST_SEASON,
                              config.current_season() + 1)
               if slate_path(s).exists()]
@@ -228,11 +229,61 @@ def run() -> None:
     log.info("wrote %s", REPORT_MD)
 
 
+DEBUT_REPORT_MD = config.REPORTS_DIR / "debut_window_calibration.md"
+
+
+def run_debut() -> None:
+    """Career-experience cut (read-only, 2026-08-03): month-bucket x
+    career PA AT PREDICTION TIME — <150 PA 'true debut window'
+    (~<130 AB-equivalent), 150-600, >600. Question: are debut-window
+    hitters underpredicted specifically in Aug-Sep (the PPI/expansion
+    call-up pulse population)?"""
+    sl = _aligned_frame()
+    log.info("aligned OOF frame: %d rows through %s", len(sl),
+             sl["official_date"].max())
+    sl["month_bucket"] = _month_bucket(sl["official_date"])
+    sl["career_bucket"] = pd.cut(
+        sl["b_career_pa"], bins=[-1, 149, 600, np.inf],
+        labels=["debut_lt150", "early_150_600", "estab_gt600"])
+    log.info("career buckets: %s",
+             sl["career_bucket"].value_counts().to_dict())
+
+    rng = np.random.RandomState(SEED)
+    rows = []
+    for (mb, cb), cell in sl.groupby(["month_bucket", "career_bucket"],
+                                     observed=True):
+        st = _cell_stats(cell, rng)
+        rows.append({"month": mb, "bucket": str(cb), **st})
+    t = pd.DataFrame(rows)
+    t["month"] = pd.Categorical(t["month"], ["Mar-May", "Jun-Jul", "Aug-Sep"])
+    t = t.sort_values(["bucket", "month"])
+    log.info("career cut:\n%s", t.round(4).to_string(index=False))
+
+    lines = [
+        "# Debut-window calibration diagnostic (read-only, 2026-08-03)",
+        "\nProduction temporal-block OOF (`oof_cal_cv`, honest cross-fit "
+        f"calibration), {len(sl):,} rows through {sl['official_date'].max()}"
+        ". Cut: month-bucket x career PA at prediction time "
+        "(`b_career_pa`, strictly as-of). Gap = mean predicted - realized"
+        " (NEGATIVE = UNDERprediction); 95% CIs from date-blocked "
+        f"bootstrap ({N_BOOT:,} resamples/cell). October tail rides in "
+        "Aug-Sep. No model changes; frozen test untouched.",
+        "\n## Month x career-PA bucket\n",
+        t.round(4).to_markdown(index=False),
+    ]
+    DEBUT_REPORT_MD.write_text("\n".join(lines))
+    log.info("wrote %s", DEBUT_REPORT_MD)
+
+
 @app.command()
-def main() -> None:
+def main(cut: str = typer.Option("opportunity", "--cut",
+                                 help="opportunity | debut")) -> None:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
-    run()
+    if cut == "debut":
+        run_debut()
+    else:
+        run()
 
 
 if __name__ == "__main__":
