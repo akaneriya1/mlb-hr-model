@@ -91,14 +91,18 @@ def predict(date: str = typer.Option(None, "--date"),
             min_prob: float = typer.Option(0.08, "--min-prob"),
             player: str = typer.Option(None, "--player",
                                        help="single-player card (fuzzy "
-                                            "name match) instead of tables")
+                                            "name match) instead of tables"),
+            radar_baseline_pctile: float = typer.Option(
+                60.0, "--radar-baseline-pctile",
+                help="baseline percentile cap for the under-the-radar table")
             ) -> None:
     import datetime as dt
 
     from hrmodel.model.predict import predict_date
 
     predict_date(date or dt.date.today().isoformat(), refresh=refresh,
-                 min_prob=min_prob, player=player)
+                 min_prob=min_prob, player=player,
+                 radar_baseline_pctile=radar_baseline_pctile)
 
 
 if __name__ == "__main__":

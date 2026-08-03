@@ -433,9 +433,13 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
         return "—" if pd.isna(v) else format(v, spec)
 
     roof = " (roof likely closed)" if r.get("roof_likely_closed") else ""
+    career = r.get("b_career_pa")
+    callup = "  ** CALL-UP (career PA < 150) **" \
+        if pd.notna(career) and career < 150 else ""
     lines = [
         f"\n===== {r['batter_name']} — {r['team']} vs {r['opponent']}, "
-        f"{date} (model: {subdir}) =====",
+        f"{date} (model: {subdir}) ====={callup}",
+        f"career       : {f(career, '.0f')} PA at prediction time",
         f"p_model      : {f(r['p_hr'])}   (shadow p_candidate {f(r['p_candidate'])})",
         f"p_baseline   : {f(r['p_baseline'])}   vs_norm {f(r['vs_norm'], '+.2f')} pp"
         f"   day_pctile {f(r['day_pctile'], '.1f')}",
@@ -467,7 +471,8 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
 
 def predict_date(date: str, refresh: bool = False,
                  model_subdir: str | None = None,
-                 min_prob: float = 0.08, player: str | None = None) -> Path:
+                 min_prob: float = 0.08, player: str | None = None,
+                 radar_baseline_pctile: float = 60.0) -> Path:
     date = resolve_date(date)
     if refresh:
         refresh_data()
@@ -584,8 +589,8 @@ def predict_date(date: str, refresh: bool = False,
                 "sleeper_rank"] + MARKET_COLS + [
                 "lineup_slot", "b_side", "starter_hand", "platoon_adv",
                 "lineup_projected", "starter_known", "top_factors"]
-    result = (feats_df[out_cols + ["reason"]].sort_values("p_hr", ascending=False)
-              .reset_index(drop=True))
+    result = (feats_df[out_cols + ["reason", "b_career_pa"]]
+              .sort_values("p_hr", ascending=False).reset_index(drop=True))
     config.PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = config.PREDICTIONS_DIR / f"{date}.csv"
     result[out_cols].to_csv(out_path, index=False)
@@ -603,9 +608,15 @@ def predict_date(date: str, refresh: bool = False,
         print(f"\nwrote {out_path} ({len(result)} batters)")
         return out_path
 
-    top25 = result.head(25)[["batter_name", "team", "opponent", "starter_name",
-                             "park", "p_hr", "vs_norm", "day_pctile",
-                             "lineup_projected", "top_factors"]].copy()
+    # CALL-UP tag: career PA at prediction time < 150 (display-only)
+    result["tag"] = np.where(
+        pd.to_numeric(result["b_career_pa"], errors="coerce") < 150,
+        "CALL-UP", "")
+
+    top25 = result.head(25)[["batter_name", "tag", "team", "opponent",
+                             "starter_name", "park", "p_hr", "vs_norm",
+                             "day_pctile", "lineup_projected",
+                             "top_factors"]].copy()
     top25["p_hr"] = top25["p_hr"].round(4)
     # compact top-2 contribution reasons, sleeper-table style
     top25["why"] = top25.pop("top_factors").map(
@@ -616,12 +627,33 @@ def predict_date(date: str, refresh: bool = False,
     sleepers = (result.iloc[10:]  # exclude the overall top 10
                 .dropna(subset=["sleeper_rank"])
                 .sort_values("sleeper_rank").head(10)
-                [["batter_name", "team", "starter_name", "p_hr", "p_baseline",
-                  "lift", "reason"]].copy())
+                [["batter_name", "tag", "team", "starter_name", "p_hr",
+                  "p_baseline", "lift", "reason"]].copy())
     for c in ("p_hr", "p_baseline", "lift"):
         sleepers[c] = sleepers[c].round(4)
-    print(f"\nTop 10 sleepers (elevated vs their baseline; p_hr >= {min_prob}):\n")
+    print(f"\nElevated today (all players) — lift-ranked, overall top 10 "
+          f"excluded; p_hr >= {min_prob}:\n")
     print(sleepers.to_string(index=False) if len(sleepers) else "(none above floor)")
+
+    # under-the-radar: non-obvious baselines (<= the slate's
+    # radar_baseline_pctile of p_baseline) that are meaningfully elevated
+    # in RATIO terms today, with the --min-prob absolute floor so junk
+    # can't qualify
+    base_cut = float(result["p_baseline"].quantile(radar_baseline_pctile
+                                                   / 100.0))
+    radar = result[(result["p_baseline"] <= base_cut)
+                   & (result["p_hr"] >= np.maximum(
+                       min_prob, 1.5 * result["p_baseline"]))]
+    radar = (radar.sort_values("lift", ascending=False).head(10)
+             [["batter_name", "tag", "team", "starter_name", "p_hr",
+               "p_baseline", "vs_norm", "lift", "reason"]].copy())
+    for c in ("p_hr", "p_baseline", "lift"):
+        radar[c] = radar[c].round(4)
+    print(f"\nUnder-the-radar, today's their day — baseline <= slate p"
+          f"{radar_baseline_pctile:.0f} ({base_cut:.4f}), p_model >= "
+          f"max({min_prob}, 1.5x baseline), lift-ranked:\n")
+    print(radar.to_string(index=False) if len(radar)
+          else "(no qualifiers today)")
 
     # market edge tables — benchmark layer, separate from the model-only
     # tables above; the model never sees market data
@@ -634,13 +666,14 @@ def predict_date(date: str, refresh: bool = False,
         print(f"\n--- MARKET COMPARISON (snapshot: {snap}; "
               f"{len(mk)} rows joined; model is market-blind) ---")
         up = mk.nlargest(10, "market_edge")[
-            ["batter_name", "team", "p_hr", "market_implied", "market_edge",
-             "market_best_price", "market_best_book"]].copy()
+            ["batter_name", "tag", "team", "p_hr", "market_implied",
+             "market_edge", "market_best_price", "market_best_book"]].copy()
         print("\nTop 10 edges vs market (model ABOVE market — value on Yes):\n")
         print(up.round(4).to_string(index=False))
         down = mk.nsmallest(10, "market_edge")[
-            ["batter_name", "team", "p_hr", "market_implied", "market_edge",
-             "market_no_best_price", "market_no_best_book"]].copy()
+            ["batter_name", "tag", "team", "p_hr", "market_implied",
+             "market_edge", "market_no_best_price",
+             "market_no_best_book"]].copy()
         print("\nTop 10 market-overpriced (model BELOW market — fade side, "
               "best No price shown):\n")
         print(down.round(4).to_string(index=False))
@@ -659,10 +692,14 @@ def main(
     player: str = typer.Option(None, "--player",
                                help="print a single-player card (fuzzy "
                                     "name match) instead of the tables"),
+    radar_baseline_pctile: float = typer.Option(
+        60.0, "--radar-baseline-pctile",
+        help="baseline percentile cap for the under-the-radar table"),
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     predict_date(date or dt.date.today().isoformat(), refresh=refresh,
-                 model_subdir=model_subdir, min_prob=min_prob, player=player)
+                 model_subdir=model_subdir, min_prob=min_prob, player=player,
+                 radar_baseline_pctile=radar_baseline_pctile)
 
 
 if __name__ == "__main__":
