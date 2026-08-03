@@ -472,7 +472,7 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
 def predict_date(date: str, refresh: bool = False,
                  model_subdir: str | None = None,
                  min_prob: float = 0.08, player: str | None = None,
-                 radar_baseline_pctile: float = 60.0) -> Path:
+                 radar_baseline_pctile: float = 40.0) -> Path:
     date = resolve_date(date)
     if refresh:
         refresh_data()
@@ -613,47 +613,57 @@ def predict_date(date: str, refresh: bool = False,
         pd.to_numeric(result["b_career_pa"], errors="coerce") < 150,
         "CALL-UP", "")
 
-    top25 = result.head(25)[["batter_name", "tag", "team", "opponent",
-                             "starter_name", "park", "p_hr", "vs_norm",
-                             "day_pctile", "lineup_projected",
-                             "top_factors"]].copy()
-    top25["p_hr"] = top25["p_hr"].round(4)
-    # compact top-2 contribution reasons, sleeper-table style
-    top25["why"] = top25.pop("top_factors").map(
-        lambda s: "; ".join(str(s).split("; ")[:2]))
-    print(f"\nTop 25 HR probabilities for {date} (model: {subdir}):\n")
-    print(top25.to_string(index=True))
+    show_cols = ["batter_name", "tag", "team", "starter_name", "p_hr",
+                 "p_baseline", "vs_norm", "lift", "reason"]
 
-    sleepers = (result.iloc[10:]  # exclude the overall top 10
-                .dropna(subset=["sleeper_rank"])
-                .sort_values("sleeper_rank").head(10)
-                [["batter_name", "tag", "team", "starter_name", "p_hr",
-                  "p_baseline", "lift", "reason"]].copy())
-    for c in ("p_hr", "p_baseline", "lift"):
-        sleepers[c] = sleepers[c].round(4)
-    print(f"\nElevated today (all players) — lift-ranked, overall top 10 "
-          f"excluded; p_hr >= {min_prob}:\n")
-    print(sleepers.to_string(index=False) if len(sleepers) else "(none above floor)")
-
-    # under-the-radar: non-obvious baselines (<= the slate's
-    # radar_baseline_pctile of p_baseline) that are meaningfully elevated
-    # in RATIO terms today, with the --min-prob absolute floor so junk
-    # can't qualify
+    # 1) UNDER-THE-RADAR first (highest surprise value): genuinely
+    # non-obvious baselines (<= the slate's radar_baseline_pctile of
+    # p_baseline) meaningfully elevated in RATIO terms, with the
+    # --min-prob absolute floor so junk can't qualify
     base_cut = float(result["p_baseline"].quantile(radar_baseline_pctile
                                                    / 100.0))
-    radar = result[(result["p_baseline"] <= base_cut)
-                   & (result["p_hr"] >= np.maximum(
-                       min_prob, 1.5 * result["p_baseline"]))]
-    radar = (radar.sort_values("lift", ascending=False).head(10)
-             [["batter_name", "tag", "team", "starter_name", "p_hr",
-               "p_baseline", "vs_norm", "lift", "reason"]].copy())
+    radar_mask = ((result["p_baseline"] <= base_cut)
+                  & (result["p_hr"] >= np.maximum(
+                      min_prob, 1.5 * result["p_baseline"])))
+    radar_all = result[radar_mask].sort_values("lift", ascending=False)
+    radar = radar_all.head(10)[show_cols].copy()
     for c in ("p_hr", "p_baseline", "lift"):
         radar[c] = radar[c].round(4)
     print(f"\nUnder-the-radar, today's their day — baseline <= slate p"
           f"{radar_baseline_pctile:.0f} ({base_cut:.4f}), p_model >= "
           f"max({min_prob}, 1.5x baseline), lift-ranked:\n")
-    print(radar.to_string(index=False) if len(radar)
-          else "(no qualifiers today)")
+    print(f"n qualifying today: {len(radar_all)}")
+    if len(radar):
+        print(radar.to_string(index=False))
+        med_radar = float(radar_all.head(10)["p_hr"].median())
+        med_top10 = float(result.head(10)["p_hr"].median())
+        print(f"[median p_model: radar {med_radar:.4f} vs top-10 "
+              f"{med_top10:.4f} — the probability cost of non-obviousness]")
+
+    # 2) ELEVATED second — same lift ranking as always (overall top 10
+    # excluded), now also DISJOINT from the radar table by construction
+    sleepers = (result.iloc[10:]
+                .dropna(subset=["sleeper_rank"])
+                .loc[lambda d: ~d.index.isin(radar_all.head(10).index)]
+                .sort_values("sleeper_rank").head(10)[show_cols].copy())
+    sleepers = sleepers.drop(columns=["vs_norm"])
+    for c in ("p_hr", "p_baseline", "lift"):
+        sleepers[c] = sleepers[c].round(4)
+    print(f"\nElevated today (all players) — lift-ranked, overall top 10 "
+          f"and radar rows excluded; p_hr >= {min_prob}:\n")
+    print(sleepers.to_string(index=False) if len(sleepers) else "(none above floor)")
+
+    # 3) TOP-25 board third
+    top25 = result.head(25)[["batter_name", "tag", "team", "opponent",
+                             "starter_name", "park", "p_hr", "vs_norm",
+                             "day_pctile", "lineup_projected",
+                             "top_factors"]].copy()
+    top25["p_hr"] = top25["p_hr"].round(4)
+    # compact top-2 contribution reasons, elevated-table style
+    top25["why"] = top25.pop("top_factors").map(
+        lambda s: "; ".join(str(s).split("; ")[:2]))
+    print(f"\nTop 25 HR probabilities for {date} (model: {subdir}):\n")
+    print(top25.to_string(index=True))
 
     # market edge tables — benchmark layer, separate from the model-only
     # tables above; the model never sees market data
@@ -693,7 +703,7 @@ def main(
                                help="print a single-player card (fuzzy "
                                     "name match) instead of the tables"),
     radar_baseline_pctile: float = typer.Option(
-        60.0, "--radar-baseline-pctile",
+        40.0, "--radar-baseline-pctile",
         help="baseline percentile cap for the under-the-radar table"),
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

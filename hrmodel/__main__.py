@@ -93,7 +93,7 @@ def predict(date: str = typer.Option(None, "--date"),
                                        help="single-player card (fuzzy "
                                             "name match) instead of tables"),
             radar_baseline_pctile: float = typer.Option(
-                60.0, "--radar-baseline-pctile",
+                40.0, "--radar-baseline-pctile",
                 help="baseline percentile cap for the under-the-radar table")
             ) -> None:
     import datetime as dt
