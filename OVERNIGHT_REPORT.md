@@ -1421,6 +1421,30 @@ Verification run `predict --date today --refresh` end-to-end: exit 0,
 no swap), all three tables printed (top-25 board, sleepers, market
 comparison with 84 live rows), 270 batters, archive copy landed.
 
+## Scheduling fix + second-half diagnostic (2026-08-02 late)
+
+**Zone rebuild decoupled from the daily path**: `predict --refresh` no
+longer rebuilds the monthly zone/arsenal surfaces (that step was the
+entire 2h40m); it warns when surfaces exceed 45 days. New
+`rebuild-zones` CLI; `retrain-production` now runs it first (weekly
+cadence for monthly-design surfaces). Verified: full
+`predict --date today --refresh` end-to-end in **39 seconds** (no new
+statcast day; ~10-min class when a day lands), all three tables, archive
+copy written.
+
+**Second-half opportunity diagnostic (read-only,
+`data/reports/second_half_opportunity.md`)**: on production's 446,670
+temporal-block OOF rows, expanded-role players in Aug-Sep show gap
++0.0020 (CI [-0.0023, +0.0061] — NOT underpredicted), low-usage-stable
+players are slightly OVERpredicted (+0.0026, CI excludes zero), and
+low-HR-history terciles are flat late-season (+0.0007, CI spans zero).
+**The "underpredicting expanded-role / low-HR guys in the second half"
+hypothesis is not supported.** Only borderline cell: REGULARS in
+Aug-Sep at -0.0028 (CI [-0.0056, 0.0000]) — opposite population, watch
+passively. The one-day live supplemental (2026-08-01, 270 rows) was
+overall dead-on (0.1224 vs 0.1222) with a ~1.3-sigma low-history hot
+day — exactly the noise that creates the impression. No changes made.
+
 ## HARD STOP (Phase 2 closed)
 
 Promotion branch complete and committed. Group P (park-spray xHR +
