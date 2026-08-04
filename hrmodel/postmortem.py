@@ -18,6 +18,14 @@ qualify and retro re-runs of past dates never do):
    top-25 p_hr), radar-table hits vs its expectation, and the homerers'
    predicted-decile histogram (decile 1 = highest-ranked tenth of the
    board) vs the calibrated per-decile expectation (sum of p_hr).
+3. Market drift: the board joined to the day's MORNING and CLOSING
+   de-vigged consensus (the devigged archive when it covers the date,
+   else de-vigged in memory from the raw odds store — nothing written).
+   Among rows where |p_model - morning| >= 2pp, the fraction of closing
+   lines that moved toward vs away from the model and the mean signed
+   drift in the model's direction (+ = toward), with a pooled cumulative
+   tally and 95% CIs (Wilson for the toward-fraction, normal for the
+   mean) across graded days — does the model anticipate late movement?
 
 Cumulative running tallies across all graded days are maintained in
 ``data/reports/postmortem.md``; per-day grades persist in
@@ -51,6 +59,9 @@ GAME_TYPES = ("R", "F", "D", "L", "W")
 MIN_PROB_DEFAULT = 0.08
 RADAR_BASELINE_PCTILE_DEFAULT = 40.0
 N_DECILES = 10
+DRIFT_MIN_DISAGREE_PP = 2.0
+# signed drifts are rounded to 2dp; a rounded 0.00pp move counts as flat
+DRIFT_FLAT_EPS_PP = 0.005
 
 
 # ---------------------------------------------------------------------------
@@ -114,9 +125,117 @@ def _id_names() -> dict[int, str]:
     return out
 
 
+def _market_snapshots(date: str) -> tuple[pd.DataFrame, str] | None:
+    """(de-vigged consensus per (game_pk, batter_id) for the date's
+    ``morning`` and ``closing`` snapshots, devig-mode note). Prefers the
+    devigged archive (implied.parquet) when it covers the date; otherwise
+    de-vigs the raw odds store for that single date in memory through the
+    same map_names/devig pipeline — strict Yes-only discard first (the
+    historical rule), and when that yields nothing (books increasingly
+    post Yes-only HR boards) the live collector's imputed-overround
+    fallback (_recent_booksum). The same constant deflates morning and
+    closing alike, so drift *direction* is unaffected. Read-only either
+    way. None when either snapshot is unavailable."""
+    from hrmodel.market.devig import OUT_PATH
+
+    cols = ["game_pk", "batter_id", "snapshot", "implied_prob"]
+    imp, mode = None, "archive"
+    if OUT_PATH.exists():
+        arch = pd.read_parquet(OUT_PATH, columns=cols + ["official_date"])
+        arch = arch[(arch["official_date"] == date)
+                    & arch["snapshot"].isin(["morning", "closing"])]
+        if set(arch["snapshot"].unique()) == {"morning", "closing"}:
+            imp = arch[cols]
+    if imp is None:
+        from hrmodel.market.daily_collect import _recent_booksum
+        from hrmodel.market.devig import devig, map_names
+        from hrmodel.market.ingest_odds import ODDS_DIR
+
+        path = ODDS_DIR / f"date={date}.parquet"
+        if not path.exists():
+            return None
+        # same row filter as devig.load_raw, restricted to this date's file
+        raw = pd.read_parquet(path)
+        raw = raw[(raw["point"] == 0.5) & raw["side"].isin(["Over", "Under"])
+                  & raw["game_pk"].notna() & raw["player_name"].notna()
+                  & ~raw["player_name"].isin(["No Home Run", "Any Player",
+                                              "No HR"])].copy()
+        if raw.empty:
+            return None
+        raw["game_pk"] = raw["game_pk"].astype(int)
+        mapped, _ = map_names(raw)
+        if mapped.empty:
+            return None
+        imp, mode = devig(mapped.copy()), "raw-strict"
+        if imp.empty:
+            booksum = _recent_booksum()
+            imp = devig(mapped, fallback_booksum=booksum)
+            mode = f"raw-fallback-booksum={booksum:.3f}"
+        imp = imp[imp["snapshot"].isin(["morning", "closing"])][cols]
+    if imp.empty or set(imp["snapshot"].unique()) != {"morning", "closing"}:
+        return None
+    return imp, mode
+
+
 # ---------------------------------------------------------------------------
 # Grading (pure)
 # ---------------------------------------------------------------------------
+def market_drift(board: pd.DataFrame, market: pd.DataFrame,
+                 name_to_id: dict[str, int],
+                 min_disagree_pp: float = DRIFT_MIN_DISAGREE_PP) -> dict:
+    """Join the board to morning+closing consensus and measure whether
+    closing moved toward the model where model and morning disagreed by
+    >= min_disagree_pp. Doubleheaders collapse to the batter's mean
+    implied prob per snapshot (board rows are name-keyed and cannot be
+    told apart per game); one row per batter either way."""
+    piv = market.pivot_table(index="batter_id", columns="snapshot",
+                             values="implied_prob", aggfunc="mean")
+    b = (board.sort_values("p_hr", ascending=False)
+         .drop_duplicates("batter_name"))
+    signed = []
+    n_joined = 0
+    for name, p_model in zip(b["batter_name"], b["p_hr"]):
+        bid = name_to_id.get(_norm_name(name))
+        if bid is None or bid not in piv.index:
+            continue
+        morning, closing = piv.loc[bid, "morning"], piv.loc[bid, "closing"]
+        if pd.isna(morning) or pd.isna(closing):
+            continue
+        n_joined += 1
+        disagree_pp = (float(p_model) - float(morning)) * 100
+        if abs(disagree_pp) < min_disagree_pp:
+            continue
+        sign = 1.0 if disagree_pp > 0 else -1.0
+        signed.append(round((float(closing) - float(morning)) * 100 * sign, 2))
+    toward = sum(1 for s in signed if s > DRIFT_FLAT_EPS_PP)
+    away = sum(1 for s in signed if s < -DRIFT_FLAT_EPS_PP)
+    return {
+        "n_joined": n_joined,
+        "n_disagree": len(signed),
+        "toward": toward, "away": away,
+        "flat": len(signed) - toward - away,
+        "mean_signed_pp": round(float(np.mean(signed)), 3) if signed else None,
+        "signed_pp": signed,
+    }
+
+
+def _wilson_ci(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return (float("nan"), float("nan"))
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (c - h, c + h)
+
+
+def _mean_ci(xs: list[float], z: float = 1.96) -> tuple[float, float]:
+    if len(xs) < 2:
+        return (float("nan"), float("nan"))
+    m = float(np.mean(xs))
+    h = z * float(np.std(xs, ddof=1)) / np.sqrt(len(xs))
+    return (m - h, m + h)
+
 def reconstruct_tables(board: pd.DataFrame,
                        min_prob: float = MIN_PROB_DEFAULT,
                        radar_baseline_pctile: float = RADAR_BASELINE_PCTILE_DEFAULT
@@ -229,7 +348,16 @@ def _grade_day(date: str, files: list[Path],
     if hr_counts is None:
         return None, "statcast outcomes not ingested for this date (run predict --refresh)"
     board_path = pre[-1]
-    day = grade_board(pd.read_csv(board_path), hr_counts, id2name)
+    board = pd.read_csv(board_path)
+    day = grade_board(board, hr_counts, id2name)
+    snap = _market_snapshots(date)
+    if snap is None:
+        day["drift"] = None
+    else:
+        market, devig_mode = snap
+        name_to_id = {_norm_name(n): i for i, n in id2name.items()}
+        day["drift"] = market_drift(board, market, name_to_id)
+        day["drift"]["devig"] = devig_mode
     day.update({"date": date, "board": board_path.name,
                 "board_utc": f"{_mtime_utc(board_path):%Y-%m-%d %H:%M}Z",
                 "first_pitch_utc": f"{first_pitch:%Y-%m-%d %H:%M}Z"})
@@ -268,6 +396,22 @@ def _day_lines(day: dict) -> list[str]:
         "    obs " + " ".join(f"{o:>5d}" for o in dec["observed"]),
         "    exp " + " ".join(f"{e:>5.2f}" for e in dec["expected"]),
     ]
+    drift = day.get("drift")
+    if drift is None:
+        lines.append("  market : no morning+closing snapshots for this date")
+    elif drift["n_disagree"] == 0:
+        lines.append(f"  market : no rows with |model - morning| >= "
+                     f"{DRIFT_MIN_DISAGREE_PP:.0f}pp "
+                     f"({drift['n_joined']} joined)")
+    else:
+        lines.append(
+            f"  market : closing moved toward model {drift['toward']}, "
+            f"away {drift['away']}, flat {drift['flat']} "
+            f"(of {drift['n_disagree']} rows with |model - morning| >= "
+            f"{DRIFT_MIN_DISAGREE_PP:.0f}pp; {drift['n_joined']} joined); "
+            f"mean signed drift {drift['mean_signed_pp']:+.2f}pp "
+            f"(+ = toward model)"
+            + (f" [devig: {drift['devig']}]" if drift.get("devig") else ""))
     return lines
 
 
@@ -284,7 +428,7 @@ def _cumulative(days: list[dict]) -> list[str]:
            for i in range(N_DECILES)]
     n_off = sum(len(d["off_board"]) for d in days)
     n_hr = sum(len(d["homerers"]) for d in days) + n_off
-    return [
+    lines = [
         f"CUMULATIVE over {len(days)} graded day(s), {n_hr} homerers "
         f"({n_off} off-board):",
         f"  top-25 : {t25h} hit(s) vs {t25e:.2f} expected",
@@ -293,6 +437,30 @@ def _cumulative(days: list[dict]) -> list[str]:
         "    obs " + " ".join(f"{o:>5d}" for o in obs),
         "    exp " + " ".join(f"{e:>5.2f}" for e in exp),
     ]
+    drifts = [d["drift"] for d in days if d.get("drift")]
+    pooled = [s for dr in drifts for s in dr["signed_pp"]]
+    if not pooled:
+        lines.append("  market : no drift-graded rows yet")
+        return lines
+    toward = sum(dr["toward"] for dr in drifts)
+    away = sum(dr["away"] for dr in drifts)
+    flat = sum(dr["flat"] for dr in drifts)
+    moved = toward + away
+    lo, hi = _wilson_ci(toward, moved)
+    frac = (f"{100 * toward / moved:.1f}% of movers toward model "
+            f"({toward}/{moved}; 95% CI {100 * lo:.1f}-{100 * hi:.1f}%)"
+            if moved else "no non-flat movers")
+    mlo, mhi = _mean_ci(pooled)
+    ci = (f" (95% CI {mlo:+.2f} to {mhi:+.2f})"
+          if not np.isnan(mlo) else "")
+    lines += [
+        f"  market : {len(pooled)} qualifying rows "
+        f"(|model - morning| >= {DRIFT_MIN_DISAGREE_PP:.0f}pp) over "
+        f"{len(drifts)} day(s) with snapshots",
+        f"    {frac}; {flat} flat",
+        f"    mean signed drift {np.mean(pooled):+.2f}pp toward model{ci}",
+    ]
+    return lines
 
 
 def _write_md(days: list[dict]) -> None:

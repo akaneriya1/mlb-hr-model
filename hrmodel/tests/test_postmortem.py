@@ -7,7 +7,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hrmodel.postmortem import N_DECILES, grade_board, reconstruct_tables
+from hrmodel.postmortem import (N_DECILES, _cumulative, _day_lines, _mean_ci,
+                                _wilson_ci, grade_board, market_drift,
+                                reconstruct_tables)
 
 
 def _board(n: int = 40) -> pd.DataFrame:
@@ -84,3 +86,69 @@ def test_grade_board_hits_and_expectations():
     rid = next(i for i, n in id2name.items() if n == radar_name)
     day2 = grade_board(board, {rid: 1}, id2name)
     assert day2["radar"]["hits"] == 1
+
+
+def _market(rows: list[tuple[int, float, float]]) -> pd.DataFrame:
+    """rows of (batter_id, morning, closing) -> long snapshot frame."""
+    recs = []
+    for bid, am, cl in rows:
+        recs += [{"game_pk": 1, "batter_id": bid, "snapshot": "morning",
+                  "implied_prob": am},
+                 {"game_pk": 1, "batter_id": bid, "snapshot": "closing",
+                  "implied_prob": cl}]
+    return pd.DataFrame(recs)
+
+
+def test_market_drift_direction_and_threshold():
+    board = pd.DataFrame({
+        "batter_name": ["A", "B", "C", "D", "E"],
+        "p_hr": [0.20, 0.10, 0.10, 0.15, 0.30],
+    })
+    name_to_id = {"a": 1, "b": 2, "c": 3, "d": 4}  # E has no market row
+    market = _market([
+        (1, 0.10, 0.13),   # model above morning, closing toward: +3.00
+        (2, 0.15, 0.16),   # model below morning, closing away:   -1.00
+        (3, 0.11, 0.11),   # 1pp disagreement -> excluded by threshold
+        (4, 0.12, 0.12),   # qualifies (3pp), no move -> flat
+    ])
+    d = market_drift(board, market, name_to_id)
+    assert d["n_joined"] == 4
+    assert d["n_disagree"] == 3
+    assert (d["toward"], d["away"], d["flat"]) == (1, 1, 1)
+    # board iterates p_hr-descending: A (+3.00), D (flat), B (-1.00)
+    assert d["signed_pp"] == [3.0, 0.0, -1.0]
+    assert d["mean_signed_pp"] == pytest.approx(2.0 / 3, abs=1e-3)
+    # persisted state must be json-serializable (no np scalars)
+    import json
+    json.dumps(d)
+
+
+def test_market_drift_doubleheader_collapses_to_one_row():
+    board = pd.DataFrame({"batter_name": ["A"], "p_hr": [0.20]})
+    market = pd.concat([_market([(1, 0.10, 0.12)]),
+                        _market([(1, 0.14, 0.16)])])
+    d = market_drift(board, market, {"a": 1})
+    assert d["n_joined"] == 1 and d["n_disagree"] == 1
+    # morning mean 0.12, closing mean 0.14, model above -> +2.00 toward
+    assert d["signed_pp"] == [2.0]
+
+
+def test_cis():
+    lo, hi = _wilson_ci(60, 100)
+    assert lo < 0.6 < hi and hi - lo < 0.2
+    assert _wilson_ci(0, 0)[0] != _wilson_ci(0, 0)[0]  # NaN on empty
+    xs = [1.0, 2.0, 3.0, 4.0]
+    lo, hi = _mean_ci(xs)
+    assert lo < 2.5 < hi
+
+
+def test_lines_tolerate_missing_drift():
+    """Day dicts graded before the drift section must still render."""
+    day = {"date": "2026-08-01", "board": "x.csv", "board_utc": "-",
+           "first_pitch_utc": "-", "n_board": 10, "homerers": [],
+           "off_board": [], "top25": {"hits": 0, "expected": 1.0},
+           "radar": {"hits": 0, "expected": 0.5, "n_rows": 5},
+           "deciles": {"observed": [0] * N_DECILES,
+                       "expected": [0.1] * N_DECILES}}
+    assert any("market" in ln for ln in _day_lines(day))
+    assert any("market" in ln for ln in _cumulative([day]))
