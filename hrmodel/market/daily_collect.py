@@ -50,6 +50,14 @@ def live_path(date: str) -> Path:
     return OUT_DIR / f"live_date={date}.parquet"
 
 
+def open_path(date: str) -> Path:
+    """Night-before "open" snapshot for the date (``collect-odds --for
+    tomorrow``). Merge-keep-first store: each (game, batter)'s earliest
+    captured line is the open and is never overwritten; re-runs the same
+    night only ADD players whose props were posted later."""
+    return OUT_DIR / f"open_date={date}.parquet"
+
+
 def catchup(credits: Credits) -> int:
     """Historical two-snapshot pull for all missing dates through yesterday."""
     manifest = _load_manifest()
@@ -83,8 +91,11 @@ def _recent_booksum(n_days: int = 14) -> float:
     return float(s.median()) if len(s) else 1.08
 
 
-def live_today(date: str, credits: Credits) -> pd.DataFrame:
-    """Current odds for the date's games, labeled snapshot='live'."""
+def live_today(date: str, credits: Credits,
+               snapshot: str = "live") -> pd.DataFrame:
+    """Current odds for the date's games, labeled ``snapshot`` ('live' for
+    today's collector, 'open' for the night-before capture). 'live' writes
+    latest-wins; 'open' merges keep-first (see open_path)."""
     from hrmodel.model.predict import fetch_day
 
     games, posted_lineups = fetch_day(date)
@@ -129,7 +140,7 @@ def live_today(date: str, credits: Credits) -> pd.DataFrame:
                 for o in mkt.get("outcomes", []):
                     rows.append({
                         "event_id": best["id"], "game_pk": g["game_pk"],
-                        "official_date": date, "snapshot": "live",
+                        "official_date": date, "snapshot": snapshot,
                         "requested_ts": now, "snapshot_ts": now,
                         "commence_time": best["commence_time"],
                         "home_team": best["home_team"],
@@ -140,6 +151,8 @@ def live_today(date: str, credits: Credits) -> pd.DataFrame:
                     })
     raw = pd.DataFrame(rows)
     if raw.empty:
+        log.info("%s %s: 0/%d games with posted HR props — nothing stored",
+                 date, snapshot, len(games))
         return raw
 
     raw = raw[(raw["point"] == 0.5) & raw["side"].isin(["Over", "Under"])
@@ -162,12 +175,37 @@ def live_today(date: str, credits: Credits) -> pd.DataFrame:
     out = devig(mapped, fallback_booksum=_recent_booksum())
     out["pulled_at"] = now
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out.to_parquet(live_path(date), index=False)
-    log.info("%s live: %d de-vigged rows -> %s", date, len(out), live_path(date))
+    path = open_path(date) if snapshot == "open" else live_path(date)
+    if snapshot == "open" and path.exists():
+        prev = pd.read_parquet(path)
+        seen = set(zip(prev["game_pk"], prev["batter_id"]))
+        add = out[[t not in seen for t in
+                   zip(out["game_pk"], out["batter_id"])]]
+        log.info("%s open: %d batters already captured (kept as open), "
+                 "%d newly posted added", date, len(prev), len(add))
+        out = pd.concat([prev, add], ignore_index=True)
+    out.to_parquet(path, index=False)
+    log.info("%s %s: %d de-vigged rows, %d/%d games with posted props, "
+             "%d batters -> %s", date, snapshot, len(out),
+             out["game_pk"].nunique(), len(games), out["batter_id"].nunique(),
+             path)
     return out
 
 
-def collect(date: str | None = None) -> None:
+def collect(date: str | None = None, for_: str | None = None) -> None:
+    if for_:
+        # nightly open-snapshot mode: capture whatever HR props are posted
+        # for a FUTURE date (usually tomorrow) as that date's 'open';
+        # no archive catch-up, no live file — just the open store
+        target = ((dt.date.today() + dt.timedelta(days=1)).isoformat()
+                  if for_.strip().lower() == "tomorrow"
+                  else dt.date.fromisoformat(for_.strip()).isoformat())
+        credits = Credits()
+        opened = live_today(target, credits, snapshot="open")
+        log.info("open collect done for %s: %d rows, %d credits "
+                 "(remaining %s)", target, len(opened), credits.total,
+                 credits.remaining)
+        return
     date = date or dt.date.today().isoformat()
     credits = Credits()
     n_catch = catchup(credits)
@@ -178,10 +216,14 @@ def collect(date: str | None = None) -> None:
 
 
 @app.command()
-def main(date: str = typer.Option(None, "--date")) -> None:
+def main(date: str = typer.Option(None, "--date"),
+         for_: str = typer.Option(None, "--for",
+                                  help="'tomorrow' (or a future date): "
+                                       "capture the night-before 'open' "
+                                       "snapshot only")) -> None:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
-    collect(date)
+    collect(date, for_)
 
 
 if __name__ == "__main__":

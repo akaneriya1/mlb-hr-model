@@ -47,12 +47,17 @@ def train(final: bool = typer.Option(False, "--final"),
 
 
 @app.command("collect-odds")
-def collect_odds(date: str = typer.Option(None, "--date")) -> None:
+def collect_odds(date: str = typer.Option(None, "--date"),
+                 for_: str = typer.Option(None, "--for",
+                                          help="'tomorrow': capture the "
+                                               "night-before 'open' snapshot "
+                                               "for that date only")) -> None:
     """Daily market collector: archive catch-up through yesterday + live
-    snapshot for today (model stays market-blind)."""
+    snapshot for today (model stays market-blind). With --for tomorrow:
+    only capture tomorrow's posted HR props as its 'open' snapshot."""
     from hrmodel.market.daily_collect import collect
 
-    collect(date)
+    collect(date, for_)
 
 
 @app.command("rebuild-zones")

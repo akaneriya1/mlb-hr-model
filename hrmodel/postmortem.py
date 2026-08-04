@@ -26,6 +26,9 @@ qualify and retro re-runs of past dates never do):
    drift in the model's direction (+ = toward), with a pooled cumulative
    tally and 95% CIs (Wilson for the toward-fraction, normal for the
    mean) across graded days — does the model anticipate late movement?
+   When a night-before ``open`` snapshot was captured for the date
+   (``collect-odds --for tomorrow``), the same open→close drift is
+   reported alongside morning→close as an additional reference point.
 
 Cumulative running tallies across all graded days are maintained in
 ``data/reports/postmortem.md``; per-day grades persist in
@@ -182,14 +185,19 @@ def _market_snapshots(date: str) -> tuple[pd.DataFrame, str] | None:
 # ---------------------------------------------------------------------------
 def market_drift(board: pd.DataFrame, market: pd.DataFrame,
                  name_to_id: dict[str, int],
-                 min_disagree_pp: float = DRIFT_MIN_DISAGREE_PP) -> dict:
-    """Join the board to morning+closing consensus and measure whether
-    closing moved toward the model where model and morning disagreed by
-    >= min_disagree_pp. Doubleheaders collapse to the batter's mean
+                 min_disagree_pp: float = DRIFT_MIN_DISAGREE_PP,
+                 ref: str = "morning") -> dict:
+    """Join the board to ref+closing consensus and measure whether
+    closing moved toward the model where model and the ``ref`` snapshot
+    ('morning', or 'open' when a night-before capture exists) disagreed
+    by >= min_disagree_pp. Doubleheaders collapse to the batter's mean
     implied prob per snapshot (board rows are name-keyed and cannot be
     told apart per game); one row per batter either way."""
     piv = market.pivot_table(index="batter_id", columns="snapshot",
                              values="implied_prob", aggfunc="mean")
+    for col in (ref, "closing"):
+        if col not in piv.columns:
+            piv[col] = np.nan
     b = (board.sort_values("p_hr", ascending=False)
          .drop_duplicates("batter_name"))
     signed = []
@@ -198,7 +206,7 @@ def market_drift(board: pd.DataFrame, market: pd.DataFrame,
         bid = name_to_id.get(_norm_name(name))
         if bid is None or bid not in piv.index:
             continue
-        morning, closing = piv.loc[bid, "morning"], piv.loc[bid, "closing"]
+        morning, closing = piv.loc[bid, ref], piv.loc[bid, "closing"]
         if pd.isna(morning) or pd.isna(closing):
             continue
         n_joined += 1
@@ -351,13 +359,25 @@ def _grade_day(date: str, files: list[Path],
     board = pd.read_csv(board_path)
     day = grade_board(board, hr_counts, id2name)
     snap = _market_snapshots(date)
-    if snap is None:
-        day["drift"] = None
-    else:
+    day["drift"] = day["drift_open"] = None
+    if snap is not None:
         market, devig_mode = snap
         name_to_id = {_norm_name(n): i for i, n in id2name.items()}
         day["drift"] = market_drift(board, market, name_to_id)
         day["drift"]["devig"] = devig_mode
+        # night-before 'open' capture as an additional reference point
+        # (open→close drift alongside morning→close) when one exists
+        from hrmodel.market.daily_collect import open_path
+        if open_path(date).exists():
+            op = pd.read_parquet(open_path(date),
+                                 columns=["game_pk", "batter_id",
+                                          "implied_prob"])
+            op["snapshot"] = "open"
+            combined = pd.concat(
+                [market[market["snapshot"] == "closing"], op],
+                ignore_index=True)
+            day["drift_open"] = market_drift(board, combined, name_to_id,
+                                             ref="open")
     day.update({"date": date, "board": board_path.name,
                 "board_utc": f"{_mtime_utc(board_path):%Y-%m-%d %H:%M}Z",
                 "first_pitch_utc": f"{first_pitch:%Y-%m-%d %H:%M}Z"})
@@ -399,20 +419,25 @@ def _day_lines(day: dict) -> list[str]:
     drift = day.get("drift")
     if drift is None:
         lines.append("  market : no morning+closing snapshots for this date")
-    elif drift["n_disagree"] == 0:
-        lines.append(f"  market : no rows with |model - morning| >= "
-                     f"{DRIFT_MIN_DISAGREE_PP:.0f}pp "
-                     f"({drift['n_joined']} joined)")
     else:
-        lines.append(
-            f"  market : closing moved toward model {drift['toward']}, "
-            f"away {drift['away']}, flat {drift['flat']} "
-            f"(of {drift['n_disagree']} rows with |model - morning| >= "
-            f"{DRIFT_MIN_DISAGREE_PP:.0f}pp; {drift['n_joined']} joined); "
-            f"mean signed drift {drift['mean_signed_pp']:+.2f}pp "
-            f"(+ = toward model)"
-            + (f" [devig: {drift['devig']}]" if drift.get("devig") else ""))
+        lines.append(_drift_day_line(drift, "market", "morning"))
+    if day.get("drift_open") is not None:
+        lines.append(_drift_day_line(day["drift_open"], "open→cl", "open"))
     return lines
+
+
+def _drift_day_line(drift: dict, label: str, ref: str) -> str:
+    if drift["n_disagree"] == 0:
+        return (f"  {label:<7}: no rows with |model - {ref}| >= "
+                f"{DRIFT_MIN_DISAGREE_PP:.0f}pp ({drift['n_joined']} joined)")
+    return (
+        f"  {label:<7}: closing moved toward model {drift['toward']}, "
+        f"away {drift['away']}, flat {drift['flat']} "
+        f"(of {drift['n_disagree']} rows with |model - {ref}| >= "
+        f"{DRIFT_MIN_DISAGREE_PP:.0f}pp; {drift['n_joined']} joined); "
+        f"mean signed drift {drift['mean_signed_pp']:+.2f}pp "
+        f"(+ = toward model)"
+        + (f" [devig: {drift['devig']}]" if drift.get("devig") else ""))
 
 
 def _cumulative(days: list[dict]) -> list[str]:
@@ -437,11 +462,21 @@ def _cumulative(days: list[dict]) -> list[str]:
         "    obs " + " ".join(f"{o:>5d}" for o in obs),
         "    exp " + " ".join(f"{e:>5.2f}" for e in exp),
     ]
-    drifts = [d["drift"] for d in days if d.get("drift")]
+    pooled_am = _pooled_drift_lines(
+        [d["drift"] for d in days if d.get("drift")], "market", "morning")
+    lines += pooled_am if pooled_am else ["  market : no drift-graded rows yet"]
+    lines += _pooled_drift_lines(
+        [d["drift_open"] for d in days if d.get("drift_open")],
+        "open→cl", "open")
+    return lines
+
+
+def _pooled_drift_lines(drifts: list[dict], label: str, ref: str) -> list[str]:
+    """Pooled toward/away tally + CIs for one reference snapshot; empty
+    list when no rows were drift-graded against this reference."""
     pooled = [s for dr in drifts for s in dr["signed_pp"]]
     if not pooled:
-        lines.append("  market : no drift-graded rows yet")
-        return lines
+        return []
     toward = sum(dr["toward"] for dr in drifts)
     away = sum(dr["away"] for dr in drifts)
     flat = sum(dr["flat"] for dr in drifts)
@@ -453,14 +488,13 @@ def _cumulative(days: list[dict]) -> list[str]:
     mlo, mhi = _mean_ci(pooled)
     ci = (f" (95% CI {mlo:+.2f} to {mhi:+.2f})"
           if not np.isnan(mlo) else "")
-    lines += [
-        f"  market : {len(pooled)} qualifying rows "
-        f"(|model - morning| >= {DRIFT_MIN_DISAGREE_PP:.0f}pp) over "
+    return [
+        f"  {label:<7}: {len(pooled)} qualifying rows "
+        f"(|model - {ref}| >= {DRIFT_MIN_DISAGREE_PP:.0f}pp) over "
         f"{len(drifts)} day(s) with snapshots",
         f"    {frac}; {flat} flat",
         f"    mean signed drift {np.mean(pooled):+.2f}pp toward model{ci}",
     ]
-    return lines
 
 
 def _write_md(days: list[dict]) -> None:

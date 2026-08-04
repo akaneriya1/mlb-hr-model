@@ -329,6 +329,43 @@ MARKET_COLS = ["market_implied", "market_edge", "market_best_price",
                "market_no_best_book", "market_snapshot"]
 
 
+def _fmt_prob(v) -> str:
+    return "—" if pd.isna(v) else f"{v:.3f}"
+
+
+def _fmt_move(pp) -> str:
+    """Compact open→now arrow with signed pp change; '—' when either
+    endpoint was never captured (blank, never imputed)."""
+    if pd.isna(pp):
+        return "—"
+    arrow = "↑" if pp > 0.05 else "↓" if pp < -0.05 else "→"
+    return f"{arrow}{pp:+.1f}"
+
+
+def _join_open_now(feats_df: pd.DataFrame, date: str) -> pd.DataFrame:
+    """Market-movement display columns (read-only vs the model): 'open' =
+    the night-before captured snapshot where one exists, 'now' = the most
+    recent snapshot (live/closing/morning via _join_market, else the open
+    itself), move = open→now in pp — defined only when a post-open
+    snapshot exists."""
+    from hrmodel.market.daily_collect import open_path
+
+    if open_path(date).exists():
+        op = (pd.read_parquet(open_path(date),
+                              columns=["game_pk", "batter_id", "implied_prob"])
+              .rename(columns={"batter_id": "batter",
+                               "implied_prob": "market_open"})
+              .drop_duplicates(["game_pk", "batter"]))
+        feats_df = feats_df.merge(op, on=["game_pk", "batter"], how="left")
+    else:
+        feats_df["market_open"] = np.nan
+    feats_df["market_now"] = feats_df["market_implied"].fillna(
+        feats_df["market_open"])
+    feats_df["market_move_pp"] = ((feats_df["market_implied"]
+                                   - feats_df["market_open"]) * 100).round(2)
+    return feats_df
+
+
 def _join_market(feats_df: pd.DataFrame, date: str) -> pd.DataFrame:
     from hrmodel.market.daily_collect import live_path
     from hrmodel.market.devig import OUT_PATH as IMPLIED_PATH
@@ -466,6 +503,10 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
             f"(snapshot {r.get('market_snapshot', '?')})")
     else:
         lines.append("market       : no odds joined for this batter")
+    lines.append(
+        f"market move  : open {_fmt_prob(r.get('market_open'))} → now "
+        f"{_fmt_prob(r.get('market_now'))} "
+        f"({_fmt_move(r.get('market_move_pp'))})")
     print("\n".join(lines))
 
 
@@ -559,6 +600,7 @@ def predict_date(date: str, refresh: bool = False,
     # market-blind): live snapshot from the daily collector if present,
     # else the historical archive (closing, else morning) for past dates
     feats_df = _join_market(feats_df, date)
+    feats_df = _join_open_now(feats_df, date)
 
     # starter name lookup for output
     import statsapi
@@ -587,6 +629,7 @@ def predict_date(date: str, refresh: bool = False,
                 "p_hr", "p_candidate", "p_baseline", "vs_norm",
                 "day_pctile", "lift",
                 "sleeper_rank"] + MARKET_COLS + [
+                "market_open", "market_now", "market_move_pp",
                 "lineup_slot", "b_side", "starter_hand", "platoon_adv",
                 "lineup_projected", "starter_known", "top_factors"]
     result = (feats_df[out_cols + ["reason", "b_career_pa"]]
@@ -613,8 +656,14 @@ def predict_date(date: str, refresh: bool = False,
         pd.to_numeric(result["b_career_pa"], errors="coerce") < 150,
         "CALL-UP", "")
 
+    # open/now market-movement display strings ('—' = never captured)
+    result["open"] = result["market_open"].map(_fmt_prob)
+    result["now"] = result["market_now"].map(_fmt_prob)
+    result["move"] = result["market_move_pp"].map(_fmt_move)
+
     show_cols = ["batter_name", "tag", "team", "starter_name", "p_hr",
-                 "p_baseline", "vs_norm", "lift", "reason"]
+                 "p_baseline", "vs_norm", "open", "now", "move", "lift",
+                 "reason"]
 
     # 1) UNDER-THE-RADAR first (highest surprise value): genuinely
     # non-obvious baselines (<= the slate's radar_baseline_pctile of
@@ -656,8 +705,8 @@ def predict_date(date: str, refresh: bool = False,
     # 3) TOP-25 board third
     top25 = result.head(25)[["batter_name", "tag", "team", "opponent",
                              "starter_name", "park", "p_hr", "vs_norm",
-                             "day_pctile", "lineup_projected",
-                             "top_factors"]].copy()
+                             "day_pctile", "open", "now", "move",
+                             "lineup_projected", "top_factors"]].copy()
     top25["p_hr"] = top25["p_hr"].round(4)
     # compact top-2 contribution reasons, elevated-table style
     top25["why"] = top25.pop("top_factors").map(
@@ -687,6 +736,34 @@ def predict_date(date: str, refresh: bool = False,
         print("\nTop 10 market-overpriced (model BELOW market — fade side, "
               "best No price shown):\n")
         print(down.round(4).to_string(index=False))
+
+    # open→now movement lists (need both an open capture and a later
+    # snapshot; purely descriptive, model stays market-blind)
+    ov = result.dropna(subset=["market_open", "market_implied"]).copy()
+    if ov.empty:
+        print("\n[open→now] lists unavailable: no open snapshot joined for "
+              "this date (run `collect-odds --for tomorrow` the night "
+              "before, then any later snapshot)")
+    else:
+        ov["gap_shrink_pp"] = (((ov["p_hr"] - ov["market_open"]).abs()
+                                - (ov["p_hr"] - ov["market_implied"]).abs())
+                               * 100).round(2)
+        ov["gap_now_pp"] = ((ov["p_hr"] - ov["market_implied"]) * 100).round(2)
+        cols = ["batter_name", "tag", "team", "p_hr", "open", "now", "move"]
+        toward = ov[ov["gap_shrink_pp"] > 0].nlargest(8, "gap_shrink_pp")
+        print(f"\nMarket moving toward model ({len(ov)} rows with open+now; "
+              f"largest open→now moves shrinking the model-market gap):\n")
+        print(toward[cols + ["gap_shrink_pp"]].round(4).to_string(index=False)
+              if len(toward) else "(none)")
+        standing = ov[(ov["gap_now_pp"].abs() >= 3.0)
+                      & (ov["market_move_pp"].abs() < 1.0)]
+        standing = standing.reindex(
+            standing["gap_now_pp"].abs().sort_values(ascending=False).index
+        ).head(8)
+        print("\nStanding disagreements (|model - now| >= 3pp, "
+              "|open→now| < 1pp):\n")
+        print(standing[cols + ["gap_now_pp"]].round(4).to_string(index=False)
+              if len(standing) else "(none)")
 
     print(f"\nwrote {out_path} ({len(result)} batters)")
     return out_path
