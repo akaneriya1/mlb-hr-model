@@ -79,6 +79,15 @@ def retrain_production() -> None:
 
 
 @app.command()
+def postmortem(date: str = typer.Option(None, "--date")) -> None:
+    """Grade archived pre-first-pitch boards against actual HR outcomes
+    (read-only report; cumulative tallies in data/reports/postmortem.md)."""
+    from hrmodel.postmortem import run
+
+    run(date)
+
+
+@app.command()
 def evaluate() -> None:
     from hrmodel.model.evaluate import evaluate as _evaluate
 
