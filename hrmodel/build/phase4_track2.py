@@ -201,17 +201,21 @@ def _career_bbe_asof(slate: pd.DataFrame, ev: pd.DataFrame,
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
-def build_season(season: int, swings: pd.DataFrame | None,
-                 aaa: pd.DataFrame | None, mlb_ev: pd.DataFrame,
-                 arm_per_game: pd.DataFrame) -> pd.DataFrame:
-    slate = pd.read_parquet(slate_path(season))
+def compute_for_slate(slate: pd.DataFrame, swings: pd.DataFrame | None,
+                      aaa: pd.DataFrame | None,
+                      mlb_ev: pd.DataFrame | None,
+                      arm_per_game: pd.DataFrame | None) -> pd.DataFrame:
+    """W2+A3 features for an arbitrary slate-shaped frame (needs batter,
+    game_pk, ts, starter_id). Used by both the season builders and the
+    live predict path (frozen p_track2 shadow). Groups whose input
+    streams are None come back all-NaN."""
     out = slate[["batter", "game_pk"]].copy()
     q = slate[["batter", "ts"]].copy()
     q["batter"] = q["batter"].astype(np.int64)
     q["ts"] = pd.to_datetime(q["ts"], utc=True)
 
     # --- W2 ---
-    if season >= W2_FIRST_SEASON and swings is not None:
+    if swings is not None:
         f = asof_window_features(swings, q, "batter", W2_STATDEFS,
                                  SWING_WINDOWS, "w2_", seq_col="seq")
         for c in f.columns:
@@ -228,7 +232,7 @@ def build_season(season: int, swings: pd.DataFrame | None,
             out[c] = np.nan
 
     # --- A3 ---
-    if season >= A3_FIRST_SEASON and aaa is not None:
+    if aaa is not None:
         f = asof_window_features(aaa, q, "batter", A3_STATDEFS,
                                  AAA_WINDOWS, "a3_", seq_col="seq")
         mlb_bbe = _career_bbe_asof(slate, mlb_ev, "is_bbe")
@@ -261,6 +265,17 @@ def build_season(season: int, swings: pd.DataFrame | None,
         for c in A3_COLS:
             out[c] = np.nan
     return out
+
+
+def build_season(season: int, swings: pd.DataFrame | None,
+                 aaa: pd.DataFrame | None, mlb_ev: pd.DataFrame | None,
+                 arm_per_game: pd.DataFrame | None) -> pd.DataFrame:
+    slate = pd.read_parquet(slate_path(season))
+    return compute_for_slate(
+        slate,
+        swings if season >= W2_FIRST_SEASON else None,
+        aaa if season >= A3_FIRST_SEASON else None,
+        mlb_ev, arm_per_game)
 
 
 def build_all(seasons: list[int] | None = None,

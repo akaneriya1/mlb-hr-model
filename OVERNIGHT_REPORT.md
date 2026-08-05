@@ -1895,3 +1895,42 @@ live postmortem grading.
 >
 > Commit at each part, verify the daily routine end-to-end after all
 > changes, stop.
+
+## Part 1 — Track 1 frozen-test pass (2026-08-05 08:32): PROMOTE
+
+Candidate built per authorization: seed-42 base+T+G+P2 (502 features,
+best_iter 518, raw val ll 0.35951), standard calibrator fit on its own
+2023 val predictions — the pooled-g curve is again cleanly V-shaped
+with **g_ship = 0.95** (pooled eceT 0.00052 vs 0.00334 at identity);
+artifact at `data/models/research/phase4_track1_candidate/`. Production
+reference reproduced exactly (0.34729) before scoring. ONE test pass;
+full report `data/reports/phase4_final_eval.md` (+ .json).
+
+| config | log loss | Brier | AUC | ECE | top-dec ECE | Q5 overshoot | thin ll | thin gap | top5/10/20 |
+|---|---|---|---|---|---|---|---|---|---|
+| **candidate base+T+G+P2** | **0.34695** | **0.09999** | **0.6329** | **0.00745** | **0.01190** | **+0.0232** | **0.28310** | +0.0127 | .2415/.2253/.2038 |
+| production reference | 0.34729 | 0.10010 | 0.6326 | 0.01065 | 0.02077 | +0.0289 | 0.28353 | +0.0130 | .2511/.2320/.2057 |
+
+Paired date-blocked bootstrap (10,000 resamples, seed 42), candidate −
+production:
+
+| metric | mean Δ | 95% CI | excludes 0? |
+|---|---|---|---|
+| **log loss (gate)** | -0.00033 | [-0.00062, -0.00004] | **YES, in favor** |
+| Brier | -0.00011 | [-0.00018, -0.00003] | yes |
+| AUC | +0.00027 | [-0.00111, +0.00169] | no |
+| top-decile ECE | -0.00859 | [-0.01344, -0.00357] | yes (improves) |
+| Q5 overshoot | -0.00548 | [-0.00968, -0.00131] | yes (improves) |
+| thin-history log loss | -0.00043 | [-0.00112, +0.00027] | no (favorable mean) |
+
+Promotion gates (mechanical): Δll CI excludes zero in candidate's
+favor **PASS**; Δ top-decile ECE -0.00886 vs slack +0.003 **PASS**;
+Δ Q5 -0.00573 vs slack +0.003 **PASS**. **DECISION: PROMOTE.**
+
+Notes recorded: this is the first candidate to beat production on test
+log loss with a CI excluding zero (Phase 1's ensemble missed:
+[-0.00029, +0.00008]); the top-K hit rates dip slightly (top-5 .2415
+vs .2511) — top-K was not a gate, recorded as-is; the thin-history
+slice improves in the mean but its CI spans zero. Proceeding to the
+authorized promote branch: full retrain on 491+T+G+P2, prev artifact
+preserved + `p_prev` shadow, sanity checks, runbook.
