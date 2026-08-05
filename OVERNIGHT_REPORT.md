@@ -1846,3 +1846,52 @@ live postmortem grading.
   deployment for the Track 2 selection (and whether the rookie-slice
   evidence justifies deploying +A3+W2 instead is explicitly flagged
   for that review).
+
+---
+
+## Phase 4 close-out authorization (recorded verbatim, 2026-08-05, before execution)
+
+> Phase 4 close-out: Track 1 frozen-test pass + Track 2 shadow
+> deployment. Record this authorization verbatim in OVERNIGHT_REPORT.md
+> first.
+>
+> Part 1 — Track 1 test (ONE pass). Candidate: base+T+G+P2, seed-42,
+> calibrated by the standard procedure (isotonic + top-shrink, g tuned
+> by pooled top-decile ECE on its own 2023 val predictions). Reference:
+> production artifact as Stage 9 scored it (reproduction asserted).
+> Score frozen test once; report full Stage-9 metrics for both, paired
+> date-blocked bootstrap (10k) on Δ log loss, Brier, AUC, top-decile
+> ECE, Q5 overshoot (market join), and the thin-history slice.
+>
+> Pre-registered promotion rule, mechanical: PROMOTE iff Δ test log
+> loss 95% CI excludes zero in the candidate's favor AND test
+> top-decile ECE does not worsen by >0.003 AND Q5 overshoot does not
+> worsen by >0.003. If PROMOTE: full production retrain through the
+> most recent completed date on 491+T+G+P2 with the standard procedure
+> (5-fold temporal OOF, isotonic + automatic g re-tune), old artifact
+> preserved at production_prev/ and emitted as p_prev in the CSV
+> (p_candidate stays too), today's predict re-run with the five
+> standard sanity checks plus before/after top-25, runbook updated.
+> If NOT: report, record base+P2-alone val attribution as the
+> designated next study, stop that branch.
+>
+> Part 2 — Track 2 shadow (no promotion path tonight). Deploy +A3+W2
+> (not W2-only) as p_track2: single seed-42 model trained ≤2025 as
+> evaluated, calibrated on its 2026 Mar–Jul holdout predictions, frozen
+> vintage documented in meta. Rationale to record: the rookie slice was
+> the pre-registered evaluation axis for A3 and its evidence (+0.00047
+> @ 3.9× SE, overprediction halved) warrants live testing; the
+> tie-break governed selection, deployment is the designated venue for
+> slice-driven hypotheses. Emit p_track2 in the predict CSV and player
+> card.
+>
+> Part 3 — postmortem becomes the multi-model arbiter (unconditional).
+> Extend postmortem to score every prediction column present on each
+> graded day (p_hr, p_candidate, p_prev if present, p_track2): per-day
+> and cumulative log loss and Brier vs outcomes, plus a rookie-slice
+> (<200 career BBE) cumulative breakdown of p_track2 vs p_hr — the live
+> question. Minimum 3 weeks of graded days before any p_track2
+> promotion discussion; note this in the report.
+>
+> Commit at each part, verify the daily routine end-to-end after all
+> changes, stop.
