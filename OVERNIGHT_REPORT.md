@@ -1620,3 +1620,109 @@ is instead extended with wave-2 boundary checks on the new side-tables
 arm-angle value before 2020) — see B1. Season leaderboard JSON is kept
 as an EXTERNAL VALIDATION reference only (our aggregated means checked
 against Savant's published season values in B1).
+
+### B0 addendum — drag data (2026-08-04 22:38)
+
+`hrmodel/ingest/drag.py`: the Drag Dashboard page embeds its full
+backing series as JSON — extracted directly (no separate endpoint):
+**1,796 game dates 2016-04-04..2026-08-03** of league daily mean drag
+coefficient -> `data/raw/drag/drag_daily.parquet` (refuses to overwrite
+with fewer rows). Season means reproduce the known ball eras: 2019
+lowest drag 0.328 (juiced), 2025 highest 0.352 (dead), 2017 0.335.
+
+### B1 — feature groups: BUILT + validated (2026-08-04 23:00)
+
+**Track 1 side-tables** (`build/phase4_track1.py` ->
+`data/features/research/phase4/track1/season=*.parquet`, all 11
+seasons, keys unique, row counts match slates exactly):
+
+- Group T: call-up coverage grows 17% (2016) -> 92% (2026) — the
+  expected transaction-history burn-in from the 2016-01-01 data start;
+  debut-window rate stable at 2.9-3.8% of rows; hand-verified on Elly
+  De La Cruz's 2023-06-06 debut (day 0: days_since_callup=0,
+  is_debut_window=1, interaction=0 at zero career PA, growing exactly
+  as PAs accrue).
+- Group G: age coverage 100% (0 missing birthdates), mean 28.3-28.9 by
+  season, range 19.6-45.4.
+- Group P2: tz-shift distribution centered on 0 (range -6..+5 including
+  international games), east flag 27%; days-since-travel mean 2.0;
+  drag as-of matches era ordering; starter arm angle 0% pre-2020, 88%
+  2020, 98-99% 2021+ (exactly the raw-field epoch).
+
+**Track 2 side-tables** (`build/phase4_track2.py` ->
+`.../track2/season=*.parquet`): W2 built from the per-pitch wave-2
+fields (889,852 tracked swings, 873 batters, 2024+): league means match
+Savant (attack angle ~9.1 deg, ideal-attack-angle rate 0.49, tilt
+32.3 deg, attack direction -0.7); coverage ramps 0% (Mar 2024) -> 88%
+(Apr) -> 100% (Jun+) as windows fill. `attack_direction` verified
+batter-relative in the raw data (corr with field spray +0.39 for RHB,
+-0.37 for LHB -> positive = oppo for both hands; no mirroring).
+**External validation vs the Savant season leaderboard (503 batters,
+2024, >=100 swings): correlations 0.985 (attack angle), 0.991 (ideal
+rate), 0.997 (tilt), 0.974 (attack direction)** — small level offsets
+(~1 deg) from Savant's competitive-swing filter, documented. A3 built
+after the AAA backfill completes (below).
+
+**New boundary tests** (authorized extension of
+`test_submodel_boundaries.py`, 6 added): transactions as-of brute-force
+(250 sampled rows recomputed independently from the raw transactions
+parquet — exact match), drag as-of brute-force (60 rows, trailing
+within-season mean strictly before date — exact), arm-angle epoch
+(pre-2020 all-NaN, 2022+ >=90%), W2 wave-2 boundary (2023 all-NaN;
+nothing on/before 2024-04-02), W2 as-of brute-force (20 rows: last-100
+swings + trailing-365d league shrinkage recomputed in pandas — exact to
+1e-9), A3 gate/visibility (masking outside the <200-MLB-BBE gate +
+15-row brute-force with AAA games visible only from date+36h).
+
+### B2 — Track 1 evaluation: COMPLETE (2026-08-05 00:06). HARD STOP #1
+
+10 seeds 110-119, production config `97a4a8501759`, train 283,464 /
+val 44,478 rows, early stop on val hr_binary, diagnostics on RAW val
+predictions. Full tables: `data/reports/phase4_study.md` + `.json`.
+
+| config | n_feat | mean logloss (sd) | mean AUC | top-dec ECE | q5 overshoot |
+|---|---|---|---|---|---|
+| base | 491 | 0.35994 (0.00005) | 0.6301 | 0.00593 | 0.0151 |
+| base+T | 495 | 0.35997 (0.00009) | 0.6298 | 0.00503 | 0.0143 |
+| base+G | 493 | 0.35985 (0.00011) | 0.6306 | 0.00731 | 0.0137 |
+| base+T+G | 497 | 0.35991 (0.00010) | 0.6302 | 0.00597 | 0.0156 |
+| **base+T+G+P2** | 502 | **0.35966 (0.00008)** | **0.6316** | **0.00435** | 0.0151 |
+
+| config | paired gap vs base | SE | gap/SE | passes (>=0.0002 & >=2.5x) |
+|---|---|---|---|---|
+| base+T | -0.00003 | 0.00004 | -0.9x | FAIL |
+| base+G | +0.00009 | 0.00004 | 2.4x | FAIL |
+| base+T+G | +0.00003 | 0.00004 | 0.8x | FAIL |
+| **base+T+G+P2** | **+0.00028** | **0.00004** | **8.0x** | **PASS** |
+
+Per-seed val logloss:
+
+| seed | base | base+T | base+G | base+T+G | base+T+G+P2 |
+|---|---|---|---|---|---|
+| 110 | 0.35989 | 0.35982 | 0.35975 | 0.35990 | 0.35976 |
+| 111 | 0.35999 | 0.35993 | 0.35965 | 0.35979 | 0.35962 |
+| 112 | 0.35995 | 0.35998 | 0.35996 | 0.36000 | 0.35964 |
+| 113 | 0.35990 | 0.35992 | 0.35977 | 0.35972 | 0.35967 |
+| 114 | 0.35993 | 0.35999 | 0.35995 | 0.36006 | 0.35972 |
+| 115 | 0.36000 | 0.36006 | 0.35992 | 0.35984 | 0.35971 |
+| 116 | 0.36001 | 0.35985 | 0.35990 | 0.35997 | 0.35962 |
+| 117 | 0.35995 | 0.36011 | 0.35978 | 0.35991 | 0.35970 |
+| 118 | 0.35983 | 0.36009 | 0.35983 | 0.35996 | 0.35968 |
+| 119 | 0.35995 | 0.35999 | 0.35999 | 0.35997 | 0.35947 |
+
+**TRACK 1 DECISION (mechanical): base+T+G+P2** — the first
+configuration in any research phase to clear both gates: +0.00028 mean
+val logloss at **8.0x SE**, better in **10/10 seeds**, +0.0015 AUC,
+top-decile ECE 0.00435 vs base 0.00593, Q5 unchanged. No simpler
+config passes, so the simplicity tie-break does not bind.
+
+Observation recorded (not acted on — the rule selected mechanically):
+T and G contribute ~nothing marginally (T -0.00003, G +0.00009 alone);
+the jump appears only when P2 (starter arm angle + pitching-team
+travel + drag) is added. A base+P2-alone configuration was NOT in the
+pre-registered set, so no claim is made about P2 in isolation; the
+selected set is the pre-registered base+T+G+P2.
+
+**HARD STOP #1: the single frozen-test pass for base+T+G+P2 does NOT
+run tonight — it awaits explicit authorization.** Proceeding to B3
+(Track 2) per instruction.
