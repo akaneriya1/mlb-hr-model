@@ -1726,3 +1726,33 @@ selected set is the pre-registered base+T+G+P2.
 **HARD STOP #1: the single frozen-test pass for base+T+G+P2 does NOT
 run tonight — it awaits explicit authorization.** Proceeding to B3
 (Track 2) per instruction.
+
+### B0.2 — AAA backfill: COMPLETE (2026-08-05 00:15)
+
+**578 day files stored, 124 empty days, ZERO failures all run** (both
+manifests clean), 2,529,934 pitches, ~4.5 GB wall ~1.7 h at 2.5s
+politeness. Per season: 2023 155d/2,230 games/693k pitches/5,601 HR;
+2024 158d/2,238/677k/5,171; 2025 156d/2,238/673k/4,935; 2026 (through
+2026-08-02) 109d/1,603/486k/3,640. EV tracking coverage 98.9-99.6% of
+BBE. **Note on the spec's ~2,700 games/season estimate: actual is
+~2,238** — the modern AAA schedule is 150 games x 30 teams / 2 = 2,250
+scheduled; stored counts are 99.5% of that (rainouts). The one
+remaining day (2026-08-03, Savant posting lag) stays "missing" per the
+3-day guard and lands on the next update.
+
+### B1 addendum — A3 built + validated (2026-08-05 00:16)
+
+Track2 side-tables rebuilt with A3 for all seasons (A3 values 2023+,
+W2 values 2024+, all-NaN before, keys unique, row counts match slates).
+Thin-history gate (< 200 career MLB BBE at prediction): open on 13.7%
+of 2024 rows / 16.4% of 2026 rows; **95.6-95.7% of gate-open rows carry
+AAA priors** — AAA coverage of the MLB thin-history population is
+near-total. AAA-prior distributions plausible (mean shrunk barrel 7.5%,
+HR/BBE 5.0-5.4%, EV 88.2, EV p90 107; mean career AAA BBE at
+prediction 250-365). Gate-open rows homer at 8.5-9.0% vs 11.9% for
+veterans — a genuinely different population, as the A3 thesis assumes.
+
+**Full battery: 50/50 PASS (7:46)** — all 24 original + Phase 1/2
+additions + the 6 new Phase 4 boundary tests, now exercising real data
+(A3 gate/visibility brute-force included; nothing skipped in the
+boundary file: 13/13).
