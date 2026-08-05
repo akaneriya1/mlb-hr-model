@@ -398,6 +398,9 @@ def _join_market(feats_df: pd.DataFrame, date: str) -> pd.DataFrame:
         "market_best_book", "market_n_books", "market_no_best_price",
         "market_no_best_book", "market_snapshot"]]
     feats_df = feats_df.merge(m, on=["game_pk", "batter"], how="left")
+    # edge vs the DE-VIGGED CONSENSUS (median across books, devig.py) —
+    # never vs best price; best_price/best_book stay separate execution
+    # columns (the payout you can actually get, vig included)
     feats_df["market_edge"] = feats_df["p_hr"] - feats_df["market_implied"]
     return feats_df
 
@@ -498,7 +501,8 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
     if pd.notna(r.get("market_implied")):
         lines.append(
             f"market       : implied {f(r['market_implied'])} | edge "
-            f"{f(r['market_edge'], '+.4f')} | best Yes {f(r.get('market_best_price'), '.0f')}"
+            f"{f(r['market_edge'], '+.4f')} | {f(r.get('market_n_books'), '.0f')} books"
+            f" | best Yes {f(r.get('market_best_price'), '.0f')}"
             f" @{r.get('market_best_book', '?')} "
             f"(snapshot {r.get('market_snapshot', '?')})")
     else:
@@ -510,10 +514,14 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
     print("\n".join(lines))
 
 
+BLEND_LAMBDA_DEFAULT = 0.75
+
+
 def predict_date(date: str, refresh: bool = False,
                  model_subdir: str | None = None,
                  min_prob: float = 0.08, player: str | None = None,
-                 radar_baseline_pctile: float = 40.0) -> Path:
+                 radar_baseline_pctile: float = 40.0,
+                 lambda_: float = BLEND_LAMBDA_DEFAULT) -> Path:
     date = resolve_date(date)
     if refresh:
         refresh_data()
@@ -595,6 +603,8 @@ def predict_date(date: str, refresh: bool = False,
     eligible = feats_df["p_hr"] >= min_prob
     feats_df["sleeper_rank"] = feats_df.loc[eligible, "lift"].rank(
         ascending=False, method="first")
+    # blended main-board sort key (2026-08-04): probability + elevation
+    feats_df["score"] = np.log(pm / (1 - pm)) + lambda_ * feats_df["lift"]
 
     # market join (evaluation/benchmark layer only — the model is
     # market-blind): live snapshot from the daily collector if present,
@@ -627,7 +637,7 @@ def predict_date(date: str, refresh: bool = False,
 
     out_cols = ["batter_name", "team", "opponent", "starter_name", "park",
                 "p_hr", "p_candidate", "p_baseline", "vs_norm",
-                "day_pctile", "lift",
+                "day_pctile", "lift", "score",
                 "sleeper_rank"] + MARKET_COLS + [
                 "market_open", "market_now", "market_move_pp",
                 "lineup_slot", "b_side", "starter_hand", "platoon_adv",
@@ -661,14 +671,30 @@ def predict_date(date: str, refresh: bool = False,
     result["now"] = result["market_now"].map(_fmt_prob)
     result["move"] = result["market_move_pp"].map(_fmt_move)
 
+    # 1) MAIN BOARD first — blended sort key score = logit(p) + λ·lift
+    # (probability + elevation over the batter's own norm); probability,
+    # norm context, and market columns stay visible on every row
+    main = result.nlargest(25, "score")[
+        ["batter_name", "tag", "team", "opponent", "starter_name",
+         "score", "p_hr", "vs_norm", "day_pctile", "open", "now", "move",
+         "market_implied", "market_edge", "market_n_books",
+         "lineup_projected", "top_factors"]].copy()
+    for c, r in (("score", 3), ("p_hr", 4), ("market_implied", 4),
+                 ("market_edge", 4)):
+        main[c] = main[c].round(r)
+    main["why"] = main.pop("top_factors").map(
+        lambda s: "; ".join(str(s).split("; ")[:2]))
+    print(f"\nMain board (blended: probability + elevation) for {date} — "
+          f"score = logit(p_model) + {lambda_:g}·lift (model: {subdir}):\n")
+    print(main.reset_index(drop=True).to_string(index=True))
+
+    # 2) UNDER-THE-RADAR second (unchanged rules): genuinely non-obvious
+    # baselines (<= the slate's radar_baseline_pctile of p_baseline)
+    # meaningfully elevated in RATIO terms, with the --min-prob absolute
+    # floor so junk can't qualify
     show_cols = ["batter_name", "tag", "team", "starter_name", "p_hr",
                  "p_baseline", "vs_norm", "open", "now", "move", "lift",
                  "reason"]
-
-    # 1) UNDER-THE-RADAR first (highest surprise value): genuinely
-    # non-obvious baselines (<= the slate's radar_baseline_pctile of
-    # p_baseline) meaningfully elevated in RATIO terms, with the
-    # --min-prob absolute floor so junk can't qualify
     base_cut = float(result["p_baseline"].quantile(radar_baseline_pctile
                                                    / 100.0))
     radar_mask = ((result["p_baseline"] <= base_cut)
@@ -689,31 +715,6 @@ def predict_date(date: str, refresh: bool = False,
         print(f"[median p_model: radar {med_radar:.4f} vs top-10 "
               f"{med_top10:.4f} — the probability cost of non-obviousness]")
 
-    # 2) ELEVATED second — same lift ranking as always (overall top 10
-    # excluded), now also DISJOINT from the radar table by construction
-    sleepers = (result.iloc[10:]
-                .dropna(subset=["sleeper_rank"])
-                .loc[lambda d: ~d.index.isin(radar_all.head(10).index)]
-                .sort_values("sleeper_rank").head(10)[show_cols].copy())
-    sleepers = sleepers.drop(columns=["vs_norm"])
-    for c in ("p_hr", "p_baseline", "lift"):
-        sleepers[c] = sleepers[c].round(4)
-    print(f"\nElevated today (all players) — lift-ranked, overall top 10 "
-          f"and radar rows excluded; p_hr >= {min_prob}:\n")
-    print(sleepers.to_string(index=False) if len(sleepers) else "(none above floor)")
-
-    # 3) TOP-25 board third
-    top25 = result.head(25)[["batter_name", "tag", "team", "opponent",
-                             "starter_name", "park", "p_hr", "vs_norm",
-                             "day_pctile", "open", "now", "move",
-                             "lineup_projected", "top_factors"]].copy()
-    top25["p_hr"] = top25["p_hr"].round(4)
-    # compact top-2 contribution reasons, elevated-table style
-    top25["why"] = top25.pop("top_factors").map(
-        lambda s: "; ".join(str(s).split("; ")[:2]))
-    print(f"\nTop 25 HR probabilities for {date} (model: {subdir}):\n")
-    print(top25.to_string(index=True))
-
     # market edge tables — benchmark layer, separate from the model-only
     # tables above; the model never sees market data
     mk = result.dropna(subset=["market_edge"])
@@ -726,12 +727,14 @@ def predict_date(date: str, refresh: bool = False,
               f"{len(mk)} rows joined; model is market-blind) ---")
         up = mk.nlargest(10, "market_edge")[
             ["batter_name", "tag", "team", "p_hr", "market_implied",
-             "market_edge", "market_best_price", "market_best_book"]].copy()
-        print("\nTop 10 edges vs market (model ABOVE market — value on Yes):\n")
+             "market_edge", "market_n_books", "market_best_price",
+             "market_best_book"]].copy()
+        print("\nTop 10 edges vs de-vigged consensus (model ABOVE market — "
+              "value on Yes; best price/book = execution only):\n")
         print(up.round(4).to_string(index=False))
         down = mk.nsmallest(10, "market_edge")[
             ["batter_name", "tag", "team", "p_hr", "market_implied",
-             "market_edge", "market_no_best_price",
+             "market_edge", "market_n_books", "market_no_best_price",
              "market_no_best_book"]].copy()
         print("\nTop 10 market-overpriced (model BELOW market — fade side, "
               "best No price shown):\n")
@@ -749,7 +752,8 @@ def predict_date(date: str, refresh: bool = False,
                                 - (ov["p_hr"] - ov["market_implied"]).abs())
                                * 100).round(2)
         ov["gap_now_pp"] = ((ov["p_hr"] - ov["market_implied"]) * 100).round(2)
-        cols = ["batter_name", "tag", "team", "p_hr", "open", "now", "move"]
+        cols = ["batter_name", "tag", "team", "p_hr", "open", "now", "move",
+                "market_n_books"]
         toward = ov[ov["gap_shrink_pp"] > 0].nlargest(8, "gap_shrink_pp")
         print(f"\nMarket moving toward model ({len(ov)} rows with open+now; "
               f"largest open→now moves shrinking the model-market gap):\n")
@@ -782,11 +786,15 @@ def main(
     radar_baseline_pctile: float = typer.Option(
         40.0, "--radar-baseline-pctile",
         help="baseline percentile cap for the under-the-radar table"),
+    lambda_: float = typer.Option(
+        BLEND_LAMBDA_DEFAULT, "--lambda",
+        help="main-board blend weight: score = logit(p_model) + λ·lift"),
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     predict_date(date or dt.date.today().isoformat(), refresh=refresh,
                  model_subdir=model_subdir, min_prob=min_prob, player=player,
-                 radar_baseline_pctile=radar_baseline_pctile)
+                 radar_baseline_pctile=radar_baseline_pctile,
+                 lambda_=lambda_)
 
 
 if __name__ == "__main__":

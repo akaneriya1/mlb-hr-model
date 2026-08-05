@@ -86,12 +86,35 @@ on all built slate seasons, calibrated by isotonic regression fit on pooled
 5-fold temporal-block out-of-fold predictions. The predict CLI automatically
 prefers `production/` over `live/` over `best/`.
 
-### Daily
+### Daily ritual (three runs, 2026-08-04)
 
 ```bash
-uv run python -m hrmodel collect-odds                          # market layer (optional)
-uv run python -m hrmodel predict --date YYYY-MM-DD --refresh
+# ~11:00 ET — morning run (features refreshed through yesterday)
+uv run python -m hrmodel collect-odds
+uv run python -m hrmodel predict --refresh
+
+# ~16:30 ET — afternoon run (late lineups + night games; fresh market)
+uv run python -m hrmodel collect-odds
+uv run python -m hrmodel predict
+
+# late night — capture tomorrow's opening HR-prop lines as they post.
+# Books post batter_home_runs ~05:00 ET, so a night run often finds
+# nothing; the open store is merge-keep-first, so an early-morning
+# re-run adds newly posted players without disturbing captured opens.
+uv run python -m hrmodel collect-odds --for tomorrow
 ```
+
+The postmortem grades each game against the latest archived board whose
+mtime precedes that game's first pitch, so the afternoon run legitimately
+covers night games while early games stay graded against the morning
+board — its per-day `late-coverage` line counts homerers only the later
+board carried.
+
+The main board is ranked by the blended key
+`score = logit(p_model) + λ·lift` (probability + elevation over the
+batter's own norm); `--lambda` controls the blend (default 0.75, `λ=0`
+reduces to pure p_hr ranking). The under-the-radar table and market
+section are unchanged by λ.
 
 `collect-odds` (run before predict for market columns) catches the odds
 archive up through yesterday and takes a live `batter_home_runs` snapshot
@@ -100,7 +123,11 @@ predict CSV then carries `market_implied`, `market_edge`, best Yes/No
 prices + books, and stdout adds both edge tables (model-above-market and
 market-overpriced/fade). The model itself never sees market data.
 
-Writes `predictions/YYYY-MM-DD.csv` ranked by `p_hr` and prints the top 25.
+Writes `predictions/YYYY-MM-DD.csv` (rows ranked by `p_hr`, with the
+blended `score` column included) and prints, in order: the main board
+(blended, 25 rows), the under-the-radar table, and the market comparison
+(edges vs de-vigged consensus with `n_books`, plus open→now movement
+lists).
 
 The CSV also carries **`p_candidate`** — a shadow score from the shelved
 Phase 1 research candidate (LightGBM+XGBoost+CatBoost logit-average

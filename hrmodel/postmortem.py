@@ -2,22 +2,32 @@
 
 ``python -m hrmodel postmortem [--date YYYY-MM-DD]``
 
-For each completed day that has an archived pre-first-pitch board
-(``predictions/archive/YYYY-MM-DDTHHMM.csv`` whose file mtime precedes the
-slate's first pitch — mtime, not the filename stamp, so night-before runs
-qualify and retro re-runs of past dates never do):
+Board selection is PER GAME (2026-08-04, second-daily-run support): each
+game is graded against the latest archived board whose file mtime
+precedes THAT game's first pitch (mtime, not the filename stamp, so
+night-before runs qualify and retro re-runs of past dates never do). An
+afternoon run therefore legitimately covers night games while early games
+stay graded against the morning board; games that started before every
+archived board are reported ungraded. Doubleheader pairs use the earlier
+game's board for both.
+
+For each completed day where at least one game has such a board:
 
 1. List every player who homered that day (raw statcast daily file,
-   ``events == 'home_run'``, restricted to the date's scheduled games) with
-   the model's board rank, p_model, p_baseline, vs_norm, and which
-   presentation table the row appeared on (top-25 / elevated / radar /
-   none). Table membership is reconstructed from the archived board with
-   the default presentation knobs (min_prob=0.08, radar baseline pctile
-   40) — the archive does not record the knobs a run used.
-2. Summary lines: top-25 hits vs the model's own expectation (sum of the
-   top-25 p_hr), radar-table hits vs its expectation, and the homerers'
-   predicted-decile histogram (decile 1 = highest-ranked tenth of the
-   board) vs the calibrated per-decile expectation (sum of p_hr).
+   ``events == 'home_run'``, restricted to the date's scheduled games)
+   with the model's p_hr rank on his game's grading board, p_model,
+   p_baseline, vs_norm, and which presentation table the row appeared on
+   (main / radar / none). Membership is reconstructed with the current
+   presentation rules and default knobs (blended main board = top 25 by
+   score = logit(p_model) + 0.75*lift — archived ``score`` used when
+   present; radar: baseline <= slate p40 and p_hr >= max(0.08, 1.5x
+   baseline)) — the archive does not record the knobs a run used.
+2. Summary lines: blended-main-board hits vs the model's own expectation
+   (sum of those rows' p_hr), radar-table hits vs its expectation, the
+   homerers' predicted-decile histogram (decile 1 = highest-p_hr tenth of
+   the board) vs the calibrated per-decile expectation (sum of p_hr), and
+   a late-coverage count: homerers present on their game's grading board
+   but absent from the day's earliest board — what the second run buys.
 3. Market drift: the board joined to the day's MORNING and CLOSING
    de-vigged consensus (the devigged archive when it covers the date,
    else de-vigged in memory from the raw odds store — nothing written).
@@ -61,6 +71,8 @@ MD_PATH = config.REPORTS_DIR / "postmortem.md"
 GAME_TYPES = ("R", "F", "D", "L", "W")
 MIN_PROB_DEFAULT = 0.08
 RADAR_BASELINE_PCTILE_DEFAULT = 40.0
+BLEND_LAMBDA_DEFAULT = 0.75   # matches predict.BLEND_LAMBDA_DEFAULT
+MAIN_BOARD_SIZE = 25
 N_DECILES = 10
 DRIFT_MIN_DISAGREE_PP = 2.0
 # signed drifts are rounded to 2dp; a rounded 0.00pp move counts as flat
@@ -103,9 +115,9 @@ def _date_games(date: str) -> pd.DataFrame | None:
     return g if not g.empty else None
 
 
-def _hr_counts(date: str, games: pd.DataFrame) -> dict[int, int] | None:
-    """batter_id -> HR count for the date, from the raw statcast daily
-    file; None when outcomes are not ingested yet."""
+def _hr_counts(date: str, games: pd.DataFrame) -> dict[tuple[int, int], int] | None:
+    """(game_pk, batter_id) -> HR count for the date, from the raw
+    statcast daily file; None when outcomes are not ingested yet."""
     path = (config.STATCAST_DIR / f"season={date[:4]}"
             / f"date={date}.parquet")
     if not path.exists():
@@ -113,7 +125,8 @@ def _hr_counts(date: str, games: pd.DataFrame) -> dict[int, int] | None:
     sc = pd.read_parquet(path, columns=["game_pk", "batter", "events"])
     sc = sc[sc["game_pk"].isin(set(games["game_pk"]))
             & (sc["events"] == "home_run")]
-    return {int(b): int(n) for b, n in sc.groupby("batter").size().items()}
+    return {(int(g), int(b)): int(n)
+            for (g, b), n in sc.groupby(["game_pk", "batter"]).size().items()}
 
 
 def _id_names() -> dict[int, str]:
@@ -246,11 +259,14 @@ def _mean_ci(xs: list[float], z: float = 1.96) -> tuple[float, float]:
 
 def reconstruct_tables(board: pd.DataFrame,
                        min_prob: float = MIN_PROB_DEFAULT,
-                       radar_baseline_pctile: float = RADAR_BASELINE_PCTILE_DEFAULT
-                       ) -> pd.DataFrame:
-    """Rank the archived board and tag each row's table membership using
-    the same construction as predict.predict_date (defaults; the archive
-    does not record the run's knobs)."""
+                       radar_baseline_pctile: float = RADAR_BASELINE_PCTILE_DEFAULT,
+                       lam: float = BLEND_LAMBDA_DEFAULT) -> pd.DataFrame:
+    """Rank the archived board (by p_hr — deciles stay calibrated
+    probability deciles) and tag each row's table membership using the
+    current presentation rules: blended main board = top 25 by
+    score = logit(p_model) + lam*lift (the archived ``score`` column is
+    used when present; otherwise recomputed with the default lam), radar
+    unchanged. The archive does not record the knobs a run used."""
     b = board.sort_values("p_hr", ascending=False, kind="mergesort").reset_index(drop=True)
     b["rank"] = np.arange(1, len(b) + 1)
     if "vs_norm" not in b.columns:
@@ -259,24 +275,23 @@ def reconstruct_tables(board: pd.DataFrame,
         ((b["p_hr"] - b["p_baseline"]) * 100).round(2))
     b["decile"] = (b["rank"] - 1) * N_DECILES // len(b) + 1
 
+    if "score" not in b.columns or b["score"].isna().all():
+        pm = np.clip(b["p_hr"], 0.005, 0.6)
+        b["score"] = np.log(pm / (1 - pm)) + lam * b["lift"]
+    main_idx = b["score"].nlargest(MAIN_BOARD_SIZE).index
+
     base_cut = float(b["p_baseline"].quantile(radar_baseline_pctile / 100.0))
     radar_mask = ((b["p_baseline"] <= base_cut)
                   & (b["p_hr"] >= np.maximum(min_prob,
                                              1.5 * b["p_baseline"])))
     radar_idx = (b[radar_mask].sort_values("lift", ascending=False)
                  .head(10).index)
-    elevated_idx = (b.iloc[10:]
-                    .dropna(subset=["sleeper_rank"])
-                    .loc[lambda d: ~d.index.isin(radar_idx)]
-                    .sort_values("sleeper_rank").head(10).index)
 
     tags = []
     for i in b.index:
         t = []
-        if b.loc[i, "rank"] <= 25:
-            t.append("top-25")
-        if i in elevated_idx:
-            t.append("elevated")
+        if i in main_idx:
+            t.append("main")
         if i in radar_idx:
             t.append("radar")
         tags.append("+".join(t) if t else "none")
@@ -285,9 +300,17 @@ def reconstruct_tables(board: pd.DataFrame,
 
 
 def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
-                id2name: dict[int, str]) -> dict:
-    """Grade one board against the day's homerers; JSON-serializable."""
+                id2name: dict[int, str],
+                teams: set[str] | None = None,
+                board_name: str | None = None) -> dict:
+    """Grade one board against homerers from (a subset of) its games;
+    JSON-serializable. ``hr_counts`` is batter_id -> HR count for the
+    games this board covers. ``teams``: restrict table/decile
+    EXPECTATIONS to rows of these teams (the board is slate-wide but this
+    board only grades its own games under the per-game selection rule);
+    None = whole board."""
     b = reconstruct_tables(board)
+    scope = b if teams is None else b[b["team"].isin(teams)]
     name_to_row = {}
     for i in b.index:  # first occurrence wins on duplicate names
         name_to_row.setdefault(_norm_name(b.loc[i, "batter_name"]), i)
@@ -302,30 +325,33 @@ def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
             continue
         homerers.append({
             "name": str(b.loc[i, "batter_name"]), "n_hr": n_hr,
-            "rank": int(b.loc[i, "rank"]),
+            "rank": int(b.loc[i, "rank"]), "of": int(len(b)),
             "p_model": round(float(b.loc[i, "p_hr"]), 4),
             "p_baseline": round(float(b.loc[i, "p_baseline"]), 4),
             "vs_norm": round(float(b.loc[i, "vs_norm"]), 2),
             "decile": int(b.loc[i, "decile"]),
             "tables": b.loc[i, "tables"],
+            "board": board_name,
         })
     homerers.sort(key=lambda h: h["rank"])
 
     hit_rows = {name_to_row[_norm_name(h["name"])] for h in homerers}
-    radar_rows = b.index[b["tables"].str.contains("radar")]
+    main_rows = scope.index[scope["tables"].str.contains("main")]
+    radar_rows = scope.index[scope["tables"].str.contains("radar")]
     obs = [0] * N_DECILES
     for h in homerers:
         obs[h["decile"] - 1] += 1
-    exp = [round(float(b.loc[b["decile"] == d + 1, "p_hr"].sum()), 2)
+    exp = [round(float(scope.loc[scope["decile"] == d + 1, "p_hr"].sum()), 2)
            for d in range(N_DECILES)]
     return {
         "n_board": int(len(b)),
         "homerers": homerers,
         "off_board": off_board,
-        "top25": {"hits": int(sum(1 for h in homerers if h["rank"] <= 25)),
-                  "expected": round(float(b.head(25)["p_hr"].sum()), 2)},
+        "main": {"hits": int(len(set(main_rows) & hit_rows)),
+                 "expected": round(float(scope.loc[main_rows, "p_hr"].sum()), 2),
+                 "n_rows": int(len(main_rows))},
         "radar": {"hits": int(len(set(radar_rows) & hit_rows)),
-                  "expected": round(float(b.loc[radar_rows, "p_hr"].sum()), 2),
+                  "expected": round(float(scope.loc[radar_rows, "p_hr"].sum()), 2),
                   "n_rows": int(len(radar_rows))},
         "deciles": {"observed": obs, "expected": exp},
     }
@@ -336,34 +362,113 @@ def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
 # ---------------------------------------------------------------------------
 def _grade_day(date: str, files: list[Path],
                id2name: dict[int, str]) -> tuple[dict | None, str | None]:
-    """(graded day dict, skip reason) — exactly one is non-None."""
+    """(graded day dict, skip reason) — exactly one is non-None. Board
+    selection is per game: latest archive with mtime before that game's
+    first pitch; doubleheader pairs share the earlier game's board."""
     if date >= dt.date.today().isoformat():
         return None, "day not completed yet"
     games = _date_games(date)
     if games is None:
         return None, "schedule not ingested for this date (run predict --refresh)"
-    first_pitch = pd.to_datetime(games["game_datetime_utc"], utc=True).min()
-    pre = sorted((p for p in files if _mtime_utc(p) < first_pitch),
-                 key=_mtime_utc)
-    if not pre:
-        earliest = min(_mtime_utc(p) for p in files)
-        return None, (f"no pre-first-pitch board (earliest archive "
-                      f"{earliest:%Y-%m-%d %H:%M}Z vs first pitch "
-                      f"{first_pitch:%Y-%m-%d %H:%M}Z)")
     if (games["abstract_status"] != "Final").any():
         return None, "non-Final games in local schedule snapshot"
     hr_counts = _hr_counts(date, games)
     if hr_counts is None:
         return None, "statcast outcomes not ingested for this date (run predict --refresh)"
-    board_path = pre[-1]
-    board = pd.read_csv(board_path)
-    day = grade_board(board, hr_counts, id2name)
+
+    games = games.copy()
+    games["fp"] = pd.to_datetime(games["game_datetime_utc"], utc=True)
+    first_pitch = games["fp"].min()
+    boards_sorted = sorted(files, key=_mtime_utc)
+    matchup_fp: dict[frozenset, pd.Timestamp] = {}
+    game2matchup: dict[int, frozenset] = {}
+    for _, g in games.iterrows():
+        key = frozenset((g["home_team"], g["away_team"]))
+        game2matchup[int(g["game_pk"])] = key
+        matchup_fp[key] = min(matchup_fp.get(key, g["fp"]), g["fp"])
+    matchup_board = {
+        k: next((p for p in reversed(boards_sorted) if _mtime_utc(p) < fp),
+                None)
+        for k, fp in matchup_fp.items()}
+    if all(v is None for v in matchup_board.values()):
+        earliest = min(_mtime_utc(p) for p in files)
+        return None, (f"no pre-first-pitch board for any game (earliest "
+                      f"archive {earliest:%Y-%m-%d %H:%M}Z vs first pitch "
+                      f"{first_pitch:%Y-%m-%d %H:%M}Z)")
+
+    # partition homerers + expectation scopes by grading board
+    per_board: dict[Path, dict] = {}
+    ungraded_hr: list[str] = []
+    for k, bp in matchup_board.items():
+        if bp is not None:
+            d = per_board.setdefault(bp, {"teams": set(), "hr": {}})
+            d["teams"] |= set(k)
+    for (gpk, bid), n in hr_counts.items():
+        bp = matchup_board[game2matchup[gpk]]
+        if bp is None:
+            ungraded_hr.append(id2name.get(bid, f"mlbam:{bid}"))
+        else:
+            per_board[bp]["hr"][bid] = per_board[bp]["hr"].get(bid, 0) + n
+
+    day = {"date": date, "boards": {}, "n_board": 0,
+           "homerers": [], "off_board": [],
+           "main": {"hits": 0, "expected": 0.0, "n_rows": 0},
+           "radar": {"hits": 0, "expected": 0.0, "n_rows": 0},
+           "deciles": {"observed": [0] * N_DECILES,
+                       "expected": [0.0] * N_DECILES},
+           "first_pitch_utc": f"{first_pitch:%Y-%m-%d %H:%M}Z"}
+    board_frames: dict[Path, pd.DataFrame] = {}
+    for bp in sorted(per_board, key=_mtime_utc):
+        spec = per_board[bp]
+        bf = pd.read_csv(bp)
+        board_frames[bp] = bf
+        part = grade_board(bf, spec["hr"], id2name, teams=spec["teams"],
+                           board_name=bp.name)
+        n_games = sum(1 for k, b in matchup_board.items() if b == bp)
+        day["boards"][bp.name] = {
+            "archived_utc": f"{_mtime_utc(bp):%Y-%m-%d %H:%M}Z",
+            "n_matchups": n_games}
+        day["n_board"] = max(day["n_board"], part["n_board"])
+        day["homerers"] += part["homerers"]
+        day["off_board"] += part["off_board"]
+        for key in ("main", "radar"):
+            for f in ("hits", "n_rows"):
+                day[key][f] += part[key][f]
+            day[key]["expected"] = round(
+                day[key]["expected"] + part[key]["expected"], 2)
+        day["deciles"]["observed"] = [
+            a + b for a, b in zip(day["deciles"]["observed"],
+                                  part["deciles"]["observed"])]
+        day["deciles"]["expected"] = [
+            round(a + b, 2) for a, b in zip(day["deciles"]["expected"],
+                                            part["deciles"]["expected"])]
+    day["homerers"].sort(key=lambda h: h["rank"])
+    n_ungraded_games = sum(
+        1 for pk, k in game2matchup.items() if matchup_board[k] is None)
+    day["ungraded"] = {"n_games": n_ungraded_games,
+                       "homerers": sorted(ungraded_hr)}
+
+    # late-coverage: graded homerers absent from the day's EARLIEST board
+    early_names = {
+        _norm_name(n) for n in
+        pd.read_csv(boards_sorted[0], usecols=["batter_name"])
+        ["batter_name"].dropna()}
+    day["late_coverage"] = {
+        "n_late": sum(1 for h in day["homerers"]
+                      if _norm_name(h["name"]) not in early_names),
+        "n_graded": len(day["homerers"]),
+        "earliest_board": boards_sorted[0].name}
+
+    # drift is measured against the LATEST board used for grading (most
+    # complete lineups; p_model differs only marginally across same-day
+    # boards)
+    drift_board = board_frames[max(per_board, key=_mtime_utc)]
     snap = _market_snapshots(date)
     day["drift"] = day["drift_open"] = None
     if snap is not None:
         market, devig_mode = snap
         name_to_id = {_norm_name(n): i for i, n in id2name.items()}
-        day["drift"] = market_drift(board, market, name_to_id)
+        day["drift"] = market_drift(drift_board, market, name_to_id)
         day["drift"]["devig"] = devig_mode
         # night-before 'open' capture as an additional reference point
         # (open→close drift alongside morning→close) when one exists
@@ -376,11 +481,8 @@ def _grade_day(date: str, files: list[Path],
             combined = pd.concat(
                 [market[market["snapshot"] == "closing"], op],
                 ignore_index=True)
-            day["drift_open"] = market_drift(board, combined, name_to_id,
-                                             ref="open")
-    day.update({"date": date, "board": board_path.name,
-                "board_utc": f"{_mtime_utc(board_path):%Y-%m-%d %H:%M}Z",
-                "first_pitch_utc": f"{first_pitch:%Y-%m-%d %H:%M}Z"})
+            day["drift_open"] = market_drift(drift_board, combined,
+                                             name_to_id, ref="open")
     return day, None
 
 
@@ -388,9 +490,10 @@ def _grade_day(date: str, files: list[Path],
 # Output
 # ---------------------------------------------------------------------------
 def _day_lines(day: dict) -> list[str]:
-    lines = [f"{day['date']} — board {day['board']} (archived "
-             f"{day['board_utc']}, first pitch {day['first_pitch_utc']}), "
-             f"{day['n_board']} batters, "
+    boards = ", ".join(f"{n} ({v['archived_utc']}, {v['n_matchups']} games)"
+                       for n, v in day["boards"].items())
+    lines = [f"{day['date']} — per-game grading boards: {boards}; slate "
+             f"first pitch {day['first_pitch_utc']}; "
              f"{len(day['homerers']) + len(day['off_board'])} players homered"]
     if day["homerers"]:
         lines.append(f"  {'batter':<24} {'rank':>8} {'p_model':>8} "
@@ -399,23 +502,35 @@ def _day_lines(day: dict) -> list[str]:
             mult = f" x{h['n_hr']}" if h["n_hr"] > 1 else ""
             lines.append(
                 f"  {h['name'] + mult:<24} "
-                f"{h['rank']:>4}/{day['n_board']:<3} "
+                f"{h['rank']:>4}/{h['of']:<3} "
                 f"{h['p_model']:>8.4f} {h['p_baseline']:>7.4f} "
                 f"{h['vs_norm']:>+8.2f}  {h['tables']}")
     if day["off_board"]:
         lines.append("  off-board: " + ", ".join(
             o["name"] + (f" x{o['n_hr']}" if o["n_hr"] > 1 else "")
             for o in day["off_board"]))
-    t25, rad, dec = day["top25"], day["radar"], day["deciles"]
+    ung = day.get("ungraded") or {}
+    if ung.get("n_games"):
+        who = (": " + ", ".join(ung["homerers"])) if ung["homerers"] else ""
+        lines.append(f"  ungraded: {ung['n_games']} game(s) started before "
+                     f"every archived board{who}")
+    mn, rad, dec = day["main"], day["radar"], day["deciles"]
+    lc = day.get("late_coverage") or {}
     lines += [
-        f"  top-25 : {t25['hits']} hit(s) vs {t25['expected']:.2f} expected "
-        f"(sum of top-25 p_hr)",
+        f"  main   : {mn['hits']} hit(s) vs {mn['expected']:.2f} expected "
+        f"(blended board, sum of its rows' p_hr; {mn['n_rows']} rows in "
+        f"scope)",
         f"  radar  : {rad['hits']} hit(s) vs {rad['expected']:.2f} expected "
-        f"({rad['n_rows']} rows)",
-        "  deciles (1=highest-ranked tenth):",
+        f"({rad['n_rows']} rows in scope)",
+        "  deciles (1=highest-p_hr tenth):",
         "    obs " + " ".join(f"{o:>5d}" for o in dec["observed"]),
         "    exp " + " ".join(f"{e:>5.2f}" for e in dec["expected"]),
     ]
+    if lc:
+        lines.append(
+            f"  late-coverage: {lc['n_late']} of {lc['n_graded']} graded "
+            f"homerer(s) absent from the day's earliest board "
+            f"({lc['earliest_board']}) — what the second run buys")
     drift = day.get("drift")
     if drift is None:
         lines.append("  market : no morning+closing snapshots for this date")
@@ -443,8 +558,8 @@ def _drift_day_line(drift: dict, label: str, ref: str) -> str:
 def _cumulative(days: list[dict]) -> list[str]:
     if not days:
         return ["CUMULATIVE: no graded days yet"]
-    t25h = sum(d["top25"]["hits"] for d in days)
-    t25e = sum(d["top25"]["expected"] for d in days)
+    mnh = sum(d["main"]["hits"] for d in days)
+    mne = sum(d["main"]["expected"] for d in days)
     radh = sum(d["radar"]["hits"] for d in days)
     rade = sum(d["radar"]["expected"] for d in days)
     obs = [sum(d["deciles"]["observed"][i] for d in days)
@@ -453,15 +568,20 @@ def _cumulative(days: list[dict]) -> list[str]:
            for i in range(N_DECILES)]
     n_off = sum(len(d["off_board"]) for d in days)
     n_hr = sum(len(d["homerers"]) for d in days) + n_off
+    lcs = [d["late_coverage"] for d in days if d.get("late_coverage")]
     lines = [
         f"CUMULATIVE over {len(days)} graded day(s), {n_hr} homerers "
         f"({n_off} off-board):",
-        f"  top-25 : {t25h} hit(s) vs {t25e:.2f} expected",
+        f"  main   : {mnh} hit(s) vs {mne:.2f} expected (blended board)",
         f"  radar  : {radh} hit(s) vs {rade:.2f} expected",
-        "  deciles (1=highest-ranked tenth):",
+        "  deciles (1=highest-p_hr tenth):",
         "    obs " + " ".join(f"{o:>5d}" for o in obs),
         "    exp " + " ".join(f"{e:>5.2f}" for e in exp),
     ]
+    if lcs:
+        lines.append(f"  late-coverage: {sum(l['n_late'] for l in lcs)} of "
+                     f"{sum(l['n_graded'] for l in lcs)} graded homerers "
+                     f"absent from their day's earliest board")
     pooled_am = _pooled_drift_lines(
         [d["drift"] for d in days if d.get("drift")], "market", "morning")
     lines += pooled_am if pooled_am else ["  market : no drift-graded rows yet"]
@@ -502,7 +622,18 @@ def _write_md(days: list[dict]) -> None:
              "",
              f"_Last updated {dt.date.today().isoformat()}; graded days are "
              f"immutable (grade-once). Read-only report; see "
-             f"`hrmodel/postmortem.py`._", "", "## Cumulative", "", "```"]
+             f"`hrmodel/postmortem.py`._",
+             "",
+             "_Board selection is per game: each game is graded against the "
+             "latest archived board whose mtime precedes that game's first "
+             "pitch (doubleheader pairs use the earlier game's board), so an "
+             "afternoon run covers night games while early games stay graded "
+             "against the morning board. Games older than every archived "
+             "board are reported ungraded. Membership: blended main board = "
+             "top 25 by score = logit(p_model) + 0.75*lift; radar unchanged. "
+             "The late-coverage line counts graded homerers absent from the "
+             "day's earliest board._",
+             "", "## Cumulative", "", "```"]
     lines += _cumulative(days) + ["```", ""]
     for d in sorted(days, key=lambda d: d["date"], reverse=True):
         lines += [f"## {d['date']}", "", "```"] + _day_lines(d) + ["```", ""]
@@ -516,6 +647,14 @@ def _write_md(days: list[dict]) -> None:
 def run(date: str | None = None) -> None:
     state = json.loads(STATE_PATH.read_text()) if STATE_PATH.exists() \
         else {"days": {}}
+    # one-time schema migration (2026-08-04): days graded before the
+    # per-game board rule / blended main board lack the "boards" key —
+    # re-grade them under the current rules
+    stale = [d for d, day in state["days"].items() if "boards" not in day]
+    for d in stale:
+        print(f"{d}: re-grading (stored grade predates the per-game "
+              f"board / blended main-board rules)")
+        del state["days"][d]
     boards = archive_boards()
     targets = {date: boards.get(date, [])} if date else boards
 

@@ -108,7 +108,11 @@ def predict(date: str = typer.Option(None, "--date"),
                                             "name match) instead of tables"),
             radar_baseline_pctile: float = typer.Option(
                 40.0, "--radar-baseline-pctile",
-                help="baseline percentile cap for the under-the-radar table")
+                help="baseline percentile cap for the under-the-radar table"),
+            lambda_: float = typer.Option(
+                0.75, "--lambda",
+                help="main-board blend weight: "
+                     "score = logit(p_model) + λ·lift")
             ) -> None:
     import datetime as dt
 
@@ -116,7 +120,8 @@ def predict(date: str = typer.Option(None, "--date"),
 
     predict_date(date or dt.date.today().isoformat(), refresh=refresh,
                  min_prob=min_prob, player=player,
-                 radar_baseline_pctile=radar_baseline_pctile)
+                 radar_baseline_pctile=radar_baseline_pctile,
+                 lambda_=lambda_)
 
 
 if __name__ == "__main__":

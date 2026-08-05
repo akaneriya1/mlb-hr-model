@@ -14,14 +14,20 @@ from hrmodel.postmortem import (N_DECILES, _cumulative, _day_lines, _mean_ci,
 
 def _board(n: int = 40) -> pd.DataFrame:
     """Synthetic archived board: p_hr descending 0.30 -> ~0.02, baselines
-    chosen so low-baseline rows near the middle qualify for the radar."""
+    chosen so low-baseline rows near the middle qualify for the radar
+    (and, via their large lift, outrank higher-p_hr rows on the blended
+    score)."""
     rng = np.random.default_rng(7)
     p_hr = np.linspace(0.30, 0.02, n)
     p_base = p_hr * rng.uniform(0.5, 1.2, n)
     # rows 12..15: low baseline, elevated model -> radar candidates
     p_base[12:16] = 0.03
+    # row 30 (rank 31, p_hr ~0.085): tiny baseline -> big lift, so the
+    # blended score pulls it onto the main board past higher-p_hr rows
+    p_base[30] = 0.02
     df = pd.DataFrame({
         "batter_name": [f"Player {i}" for i in range(n)],
+        "team": ["Team A" if i % 2 == 0 else "Team B" for i in range(n)],
         "p_hr": p_hr,
         "p_baseline": p_base,
     })
@@ -36,8 +42,22 @@ def _board(n: int = 40) -> pd.DataFrame:
 def test_reconstruct_matches_predict_rules():
     b = reconstruct_tables(_board())
     assert list(b["rank"]) == list(range(1, 41))
-    # top-25 tag exactly on ranks 1..25
-    assert (b["tables"].str.contains("top-25") == (b["rank"] <= 25)).all()
+    # main board: exactly the top 25 by blended score (recomputed with
+    # the default lambda when the archive lacks a score column)
+    pm = np.clip(b["p_hr"], 0.005, 0.6)
+    score = np.log(pm / (1 - pm)) + 0.75 * b["lift"]
+    expect_main = set(score.nlargest(25).index)
+    assert set(b.index[b["tables"].str.contains("main")]) == expect_main
+    # blended != pure-p_hr ordering: some rank>25 rows make the main
+    # board on elevation, some rank<=25 rows drop off
+    main_ranks = set(b.loc[sorted(expect_main), "rank"])
+    assert main_ranks != set(range(1, 26))
+    # an archived score column takes precedence over recomputation
+    b2in = _board()
+    b2in["score"] = -b2in["p_hr"]  # deliberately inverted
+    b2 = reconstruct_tables(b2in)
+    assert set(b2.loc[b2["tables"].str.contains("main"), "rank"]) == \
+        set(range(16, 41))
     # radar rows obey the mask: baseline <= slate p40 and
     # p_hr >= max(0.08, 1.5x baseline)
     base_cut = b["p_baseline"].quantile(0.40)
@@ -45,11 +65,8 @@ def test_reconstruct_matches_predict_rules():
     assert 0 < len(radar) <= 10
     assert (radar["p_baseline"] <= base_cut).all()
     assert (radar["p_hr"] >= np.maximum(0.08, 1.5 * radar["p_baseline"])).all()
-    # elevated: never overall top-10, never a radar row, sleeper-eligible
-    elev = b[b["tables"].str.contains("elevated")]
-    assert (elev["rank"] > 10).all()
-    assert not elev["tables"].str.contains("radar").any()
-    assert elev["sleeper_rank"].notna().all()
+    # no elevated table any more
+    assert not b["tables"].str.contains("elevated").any()
     # vs_norm backfilled for old-format boards lacking the column
     assert np.allclose(b["vs_norm"],
                        ((b["p_hr"] - b["p_baseline"]) * 100).round(2))
@@ -66,26 +83,52 @@ def test_reconstruct_deciles_partition_board():
 def test_grade_board_hits_and_expectations():
     board = _board()
     id2name = {100 + i: f"Player {i}" for i in range(40)}
-    # rank-1 player, one mid-board player (x2), and an off-board id
+    b = reconstruct_tables(board)
+    # rank-1 player (on the blended main board — max score for this
+    # synthetic data), one mid-board player (x2), and an off-board id
+    assert "main" in b.loc[b["rank"] == 1, "tables"].iat[0]
     hr_counts = {100: 1, 120: 2, 999: 1}
-    day = grade_board(board, hr_counts, id2name)
+    day = grade_board(board, hr_counts, id2name, board_name="x.csv")
     assert day["n_board"] == 40
     assert [h["rank"] for h in day["homerers"]] == [1, 21]
+    assert day["homerers"][0]["of"] == 40
+    assert day["homerers"][0]["board"] == "x.csv"
     assert day["homerers"][1]["n_hr"] == 2
     assert day["off_board"] == [{"name": "mlbam:999", "n_hr": 1}]
-    assert day["top25"]["hits"] == 2
-    assert day["top25"]["expected"] == pytest.approx(
-        board["p_hr"].nlargest(25).sum(), abs=0.01)
+    # main expectation = sum of the blended board's p_hr, and the rank-1
+    # homerer is a main hit
+    main_rows = b[b["tables"].str.contains("main")]
+    assert day["main"]["hits"] >= 1
+    assert day["main"]["n_rows"] == len(main_rows) == 25
+    assert day["main"]["expected"] == pytest.approx(
+        main_rows["p_hr"].sum(), abs=0.01)
     assert sum(day["deciles"]["observed"]) == 2
     assert day["deciles"]["observed"][0] == 1
     assert sum(day["deciles"]["expected"]) == pytest.approx(
         board["p_hr"].sum(), abs=0.1)
     # a homered radar row counts as a radar hit
-    b = reconstruct_tables(board)
     radar_name = b.loc[b["tables"].str.contains("radar")].iloc[0]["batter_name"]
     rid = next(i for i, n in id2name.items() if n == radar_name)
     day2 = grade_board(board, {rid: 1}, id2name)
     assert day2["radar"]["hits"] == 1
+
+
+def test_grade_board_team_scope_restricts_expectations():
+    """Per-game board selection: expectations count only rows of the
+    teams this board actually grades; the full slate is never
+    double-counted across boards."""
+    board = _board()
+    id2name = {100 + i: f"Player {i}" for i in range(40)}
+    b = reconstruct_tables(board)
+    day_a = grade_board(board, {}, id2name, teams={"Team A"})
+    day_b = grade_board(board, {}, id2name, teams={"Team B"})
+    assert day_a["main"]["n_rows"] + day_b["main"]["n_rows"] == 25
+    assert day_a["main"]["expected"] + day_b["main"]["expected"] == \
+        pytest.approx(b[b["tables"].str.contains("main")]["p_hr"].sum(),
+                      abs=0.02)
+    assert (sum(day_a["deciles"]["expected"])
+            + sum(day_b["deciles"]["expected"])) == pytest.approx(
+        board["p_hr"].sum(), abs=0.1)
 
 
 def _market(rows: list[tuple[int, float, float]]) -> pd.DataFrame:
@@ -143,12 +186,15 @@ def test_cis():
 
 
 def test_lines_tolerate_missing_drift():
-    """Day dicts graded before the drift section must still render."""
-    day = {"date": "2026-08-01", "board": "x.csv", "board_utc": "-",
+    """Day dicts without drift/late-coverage keys must still render."""
+    day = {"date": "2026-08-01",
+           "boards": {"x.csv": {"archived_utc": "-", "n_matchups": 8}},
            "first_pitch_utc": "-", "n_board": 10, "homerers": [],
-           "off_board": [], "top25": {"hits": 0, "expected": 1.0},
+           "off_board": [], "main": {"hits": 0, "expected": 1.0,
+                                     "n_rows": 25},
            "radar": {"hits": 0, "expected": 0.5, "n_rows": 5},
            "deciles": {"observed": [0] * N_DECILES,
                        "expected": [0.1] * N_DECILES}}
     assert any("market" in ln for ln in _day_lines(day))
+    assert any("main" in ln for ln in _cumulative([day]))
     assert any("market" in ln for ln in _cumulative([day]))
