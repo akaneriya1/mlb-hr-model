@@ -1570,3 +1570,53 @@ frozen test for Track 2 models only**, documented as such); validate on
 lives there. HARD STOP #2: tables + selection; any `p_track2` shadow
 deployment awaits authorization and >= 3 weeks of live postmortem
 grading.
+
+### B0.1 — MLB transactions: COMPLETE (2026-08-04 22:40)
+
+`hrmodel/ingest/transactions.py`: StatsAPI `/api/v1/transactions`,
+month-chunked with retries + 0.6s politeness, per-season parquet at
+`data/raw/transactions/season=YYYY.parquet` (full calendar years so
+offseason moves are captured). Kept rows: CU/SE/OPT/DES/TR/CLW/OUT at
+any level + Status Change rows with an MLB to-team whose description
+matches IL placement/activation. **65,169 rows total, 11 seasons**
+(2016: 5,268 ... 2026: 4,620), recalls 740-1,819/season, options
+979-1,858/season.
+
+- **Bug found & fixed during validation (values recorded before
+  re-pull):** the IL was the "disabled list" before 2019, and the
+  first-pass regex matched only "injured list" — 2016/2017/2018 stored
+  just 8/25/203 IL rows. Regex extended to `(injured|disabled) list`;
+  2016-2019 force re-pulled: IL placements now 549/696/730/723 —
+  consistent with 2019+ (723-1,368). Nothing else changed.
+- **MLBAM id consistency majors/minors: VERIFIED.** Elly De La Cruz
+  (682829) appears under the SAME id as an AAA batter (74 pitches in
+  the stored April-2023 window, Louisville), in the MLB transaction
+  log (recalled 2023-06-06 by Cincinnati), and in our MLB batter event
+  stream. Domínguez (691176), Holliday (702616), Caminero (691406)
+  likewise consistent between transactions and MLB events (their AAA
+  windows not yet stored at check time). No id mapping needed.
+
+### B0.3 — wave-2 leaderboards: RESOLVED WITHOUT LEADERBOARD TABLES
+
+Investigation (recorded before building): the bat-tracking leaderboard
+CSV ignores `dateStart`/`dateEnd`/`startDate`/`endDate` (verified —
+identical 522-row season-to-date payload with and without; only
+`seasonStart/seasonEnd` work), and its CSV export lacks the attack-
+angle columns entirely (they live only in the page's embedded season-
+level JSON). Monthly as-of snapshots are therefore NOT obtainable from
+the leaderboard. **However, the underlying per-pitch fields already
+exist in our raw Statcast day files**: `attack_angle`,
+`attack_direction`, `swing_path_tilt`, `bat_speed` non-null on ~46-48%
+of pitches (= essentially all competitive swings) from 2024-04 onward
+and 0% before (wave-2 start confirmed), and `arm_angle` at 59% of
+pitches in 2020, 90%+ from 2022, ~100% from 2023. W2 and the arm-angle
+features are therefore built per-pitch through the EXISTING as-of
+engine — strictly stronger than monthly snapshots (exact event-level
+as-of, no snapshot granularity, no snapshot-leakage surface at all).
+The planned snapshot-max-date test extension is moot for leaderboards
+(no leaderboard-derived table exists); `test_submodel_boundaries.py`
+is instead extended with wave-2 boundary checks on the new side-tables
+(no W2 feature value may derive from pre-2024-04-02 pitches; no
+arm-angle value before 2020) — see B1. Season leaderboard JSON is kept
+as an EXTERNAL VALIDATION reference only (our aggregated means checked
+against Savant's published season values in B1).
