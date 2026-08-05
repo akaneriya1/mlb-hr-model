@@ -129,17 +129,33 @@ blended `score` column included) and prints, in order: the main board
 (edges vs de-vigged consensus with `n_books`, plus open→now movement
 lists).
 
-The CSV also carries **`p_candidate`** — a shadow score from the shelved
-Phase 1 research candidate (LightGBM+XGBoost+CatBoost logit-average
-ensemble on the same 491 features, trained <=2022, calibrated on 2023;
-`data/models/research/candidate/`). It is never used for ranking, sleepers,
-or market edges; it exists so a live production-vs-candidate comparison
-accumulates daily. The Phase 1 decision bootstrap (date-blocked, 10k
-resamples) found the candidate's frozen-test log-loss edge not
-statistically separable from zero (dlogloss 95% CI [-0.00029, +0.00008]),
-so the ensemble idea is to be re-evaluated at a future scheduled retrain
-against this accumulated shadow data. If the candidate artifact is missing
-the column degrades to NaN without breaking the CLI.
+The CSV also carries three shadow columns (never used for ranking,
+sleepers, or market edges; each degrades to NaN if its artifact is
+missing, without breaking the CLI):
+
+- **`p_candidate`** — the shelved Phase 1 research candidate
+  (LightGBM+XGBoost+CatBoost logit-average ensemble on the 491 base
+  features, trained <=2022, calibrated on 2023;
+  `data/models/research/candidate/`, frozen). The Phase 1 decision
+  bootstrap found its frozen-test log-loss edge not separable from zero
+  (95% CI [-0.00029, +0.00008]); the accumulated daily records are its
+  re-evaluation venue.
+- **`p_prev`** — the immediately prior production artifact, preserved at
+  `production_prev/` by each retrain since the Phase 4 promotion
+  (2026-08-05). A live check that the newly promoted model actually
+  outperforms what it replaced.
+- **`p_track2`** — the Phase 4 Track 2 shadow (`+A3+W2`: 491 base + AAA
+  thin-history priors + wave-2 swing metrics, 527 features), single
+  seed-42 model trained <=2025, calibrated on its 2026 Mar–Jul holdout,
+  FROZEN at that vintage (`data/models/research/p_track2/`; weekly
+  retrains never touch it). Its A3/W2 features are computed live and
+  strictly as-of at predict time. Deployed for the rookie-slice
+  hypothesis (batters with < 200 career MLB BBE, where AAA priors
+  halved the overprediction in backtest); the postmortem's MODEL
+  ARBITER section grades it daily, rookie slice separately, and
+  **>= 21 graded days are required before any promotion discussion**.
+  `career_bbe` (career MLB BBE at prediction time) is carried in the
+  CSV to key the rookie slice.
 `--refresh` (always use it for real picks) incrementally pulls Statcast
 through yesterday, rebuilds the current season's schedule + PA table, scores
 new batted balls with the persisted xHR model, and force-rebuilds the event
@@ -163,13 +179,23 @@ uv run python -m hrmodel retrain-production
 (multi-hour step, decoupled from the daily path on 2026-08-02: `predict
 --refresh` never rebuilds them anymore and instead WARNS when surfaces
 are older than 45 days; `rebuild-zones` runs the step standalone), then
-redoes the production procedure end to end: loads all
-built slates, refits the 5 temporal-fold cross-fit calibrator, retrains on
-100% of rows with `best_iter` scaled proportionally to the row count, and
+refreshes the transactions/drag stores and rebuilds the Phase 4 Track 1
+side-tables, then redoes the production procedure end to end: loads all
+built slates joined with the Track 1 features (the promoted 2026-08-05
+configuration is **base+T+G+P2, 502 features** — call-up/IL recency,
+age, pitching-team travel, drag, starter arm angle; evidence
+`data/reports/phase4_final_eval.md`), refits the 5 temporal-fold
+cross-fit calibrator, retrains on 100% of rows with the Phase 4
+candidate's `best_iter` scaled proportionally to the row count, snapshots
+the outgoing artifact to `production_prev/` (served as `p_prev`), and
 overwrites `production/` (model + calibrator + feature list + config hash +
 `train_data_end` in `meta.json`). Check the logged pooled OOF ECE (overall
 and top-decile) after each retrain; drift above ~0.015 overall warrants
-investigation before trusting the new artifact.
+investigation before trusting the new artifact. The daily
+`predict --refresh` also re-pulls the current season's transactions, the
+drag series, and the AAA statcast day files (all best-effort; a feed
+outage degrades those features to slightly stale values with a warning
+rather than killing the board).
 
 Since 2026-08-02 the shipped calibrator is **v2: isotonic + top-end logit
 shrinkage** (`model/calibration.py`, `TopShrinkCalibrator`): calibrated

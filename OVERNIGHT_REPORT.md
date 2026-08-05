@@ -1934,3 +1934,30 @@ vs .2511) — top-K was not a gate, recorded as-is; the thin-history
 slice improves in the mean but its CI spans zero. Proceeding to the
 authorized promote branch: full retrain on 491+T+G+P2, prev artifact
 preserved + `p_prev` shadow, sanity checks, runbook.
+
+### Part 1 promote branch executed (2026-08-05 08:58)
+
+Data refreshed through 2026-08-04 first (statcast + schedule/PA +
+weather + xHR scoring + event caches + transactions/drag/AAA updates;
+2026 slate rebuilt to 30,690 rows; all Phase 4 side-tables rebuilt to
+match). Production retrained on the promoted configuration:
+
+- **502 features (base+T+G+P2), 447,714 rows through 2026-08-04**,
+  818 rounds (scaled from the Phase 4 candidate's 518 @ 283,464 —
+  recorded in meta as `scaled_from.source: phase4_track1_candidate`).
+- 5-fold temporal-block OOF: logloss 0.35231, AUC 0.6416. Honest
+  cross-fit calibrated ECE **0.00167 overall / 0.00249 top decile**
+  (raw 0.00255/0.00252) — far inside the < 0.01 target and the ~0.015
+  runbook sentinel. Top-shrink **g re-tuned to 0.90** (pooled eceT
+  curve min 0.00038 vs 0.00249 at identity; mid-grid, sentinel clear).
+- **Outgoing artifact preserved byte-for-byte at
+  `production_prev/`** (491 features, train_data_end 2026-07-31) and
+  now served as the `p_prev` shadow column in the daily CSV;
+  `p_candidate` stays. `retrain-production` performs the prev-snapshot
+  automatically on every future retrain.
+- Live path: `predict` now computes T/G/P2 features strictly as-of at
+  prediction time (transactions/drag/venue-sequence/arm-angle from the
+  raw stores; best-effort with loud warning — a feed outage degrades
+  the 11 columns to NaN rather than killing the board);
+  `predict --refresh` keeps transactions/drag/AAA current; runbook
+  updated accordingly.

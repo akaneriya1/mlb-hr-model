@@ -65,17 +65,66 @@ def _ece_report(y: np.ndarray, p: np.ndarray, bins: int = 10) -> tuple[float, fl
     return ece, float(abs(top["conf"] - top["acc"]))
 
 
+def _join_track1(df: pd.DataFrame) -> pd.DataFrame:
+    """Join the Phase 4 Track 1 side-tables (T/G/P2) onto the slate frame.
+    Promoted 2026-08-05 (phase4_final_eval.md): production now trains on
+    491 base + 11 Track 1 features."""
+    from hrmodel.build.phase4_track1 import track1_path
+
+    parts = []
+    for s in sorted(df["season"].unique()):
+        p = track1_path(int(s))
+        if not p.exists():
+            raise RuntimeError(
+                f"track1 side-table missing for season {s} — run "
+                "hrmodel.build.phase4_track1 before retraining")
+        parts.append(pd.read_parquet(p))
+    side = pd.concat(parts, ignore_index=True)
+    n0 = len(df)
+    df = df.merge(side, on=["batter", "game_pk"], how="left",
+                  validate="one_to_one")
+    assert len(df) == n0, "track1 join changed row count"
+    return df
+
+
+def _preserve_prev() -> None:
+    """Snapshot the current production artifact to production_prev/
+    (byte-for-byte) before it is overwritten; served as the p_prev
+    shadow column."""
+    import shutil
+
+    src = MODEL_DIR / "production"
+    if not (src / "model.txt").exists():
+        return
+    dst = MODEL_DIR / "production_prev"
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    log.info("previous production artifact preserved at %s", dst)
+
+
 def retrain_production() -> dict:
+    from hrmodel.build.phase4_track1 import FEATURE_COLS as T1_COLS
+
     abl_meta = json.loads((MODEL_DIR / "ablation_alpha1" / "meta.json").read_text())
     params = abl_meta["params"]
-    ref_iter, ref_rows = abl_meta["best_iter"], abl_meta.get("train_rows", 283464)
+    # boosting-round reference: the Phase 4 candidate's early stop on the
+    # promoted 502-feature configuration (phase4_final_eval), scaled to
+    # the full row count — the same convention Stage 10 used with the
+    # ablation's best_iter for the 491 configuration.
+    cand_meta_path = (config.MODELS_DIR / "research"
+                      / "phase4_track1_candidate" / "meta.json")
+    cand_meta = json.loads(cand_meta_path.read_text())
+    ref_iter, ref_rows = cand_meta["best_iter"], 283464
 
     df = load_slate().sort_values(["official_date", "game_pk"]).reset_index(drop=True)
-    feats = feature_columns(df)
+    base_feats = feature_columns(df)
     saved_feats = json.loads((MODEL_DIR / "ablation_alpha1" / "features.json").read_text())
-    if feats != saved_feats:
+    if base_feats != saved_feats:
         raise RuntimeError("slate feature columns differ from the tuned model's "
                            "feature list — retune before promoting")
+    df = _join_track1(df)
+    feats = base_feats + T1_COLS
     y = df["hr_binary"].astype(float).to_numpy()
 
     def n_rounds(n_rows: int) -> int:
@@ -133,6 +182,7 @@ def retrain_production() -> dict:
     mfinal = lgb.train({**BASE_PARAMS, **params}, dall, rounds_full)
     log.info("final model: %d rows, %d rounds", len(df), rounds_full)
 
+    _preserve_prev()
     d = MODEL_DIR / "production"
     d.mkdir(parents=True, exist_ok=True)
     mfinal.save_model(str(d / "model.txt"))
@@ -146,7 +196,10 @@ def retrain_production() -> dict:
     ).encode()).hexdigest()[:12]
     meta = {
         "alpha": 1.0, "params": params, "num_rounds": rounds_full,
-        "scaled_from": {"best_iter": ref_iter, "rows": ref_rows},
+        "promoted_config": "base+T+G+P2 (Phase 4, 2026-08-05)",
+        "promotion_evidence": "data/reports/phase4_final_eval.md",
+        "scaled_from": {"best_iter": ref_iter, "rows": ref_rows,
+                        "source": "phase4_track1_candidate"},
         "n_rows": len(df), "n_folds": N_FOLDS,
         "train_data_end": str(df["official_date"].max()),
         "seasons": [int(s) for s in sorted(df["season"].unique())],

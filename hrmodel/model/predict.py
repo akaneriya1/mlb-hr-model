@@ -77,6 +77,25 @@ def refresh_data() -> None:
     log.info("refresh: rebuilding event caches...")
     pdy.batter_events(force=True)
     pdy.pitcher_game_events(force=True)
+    # Phase 4 (2026-08-05): keep the promoted model's transaction/drag
+    # inputs and the p_track2 shadow's AAA store current. Best-effort —
+    # a Savant/StatsAPI outage must not kill the daily board (features
+    # degrade to slightly stale as-of values, which stay leakage-safe).
+    try:
+        from hrmodel.ingest import transactions as tx_mod
+        tx_mod.build_season(dt.date.today().year, force=True)
+    except Exception as e:  # noqa: BLE001
+        log.warning("refresh: transactions update skipped: %s", e)
+    try:
+        from hrmodel.ingest import drag as drag_mod
+        drag_mod.build()
+    except Exception as e:  # noqa: BLE001
+        log.warning("refresh: drag update skipped: %s", e)
+    try:
+        from hrmodel.ingest import statcast_aaa as aaa_mod
+        aaa_mod.backfill([season])
+    except Exception as e:  # noqa: BLE001
+        log.warning("refresh: AAA statcast update skipped: %s", e)
     # Zone surfaces are NOT rebuilt here (2026-08-02 ops fix: the
     # multi-hour surface rebuild landing inside the daily path made
     # --refresh take 2h40m). They refresh with `rebuild-zones` /
@@ -480,7 +499,9 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
         f"\n===== {r['batter_name']} — {r['team']} vs {r['opponent']}, "
         f"{date} (model: {subdir}) ====={callup}",
         f"career       : {f(career, '.0f')} PA at prediction time",
-        f"p_model      : {f(r['p_hr'])}   (shadow p_candidate {f(r['p_candidate'])})",
+        f"p_model      : {f(r['p_hr'])}   (shadows: p_candidate "
+        f"{f(r['p_candidate'])} | p_prev {f(r.get('p_prev'))} | p_track2 "
+        f"{f(r.get('p_track2'))})",
         f"p_baseline   : {f(r['p_baseline'])}   vs_norm {f(r['vs_norm'], '+.2f')} pp"
         f"   day_pctile {f(r['day_pctile'], '.1f')}",
         f"lineup       : slot {f(r['lineup_slot'], '.0f')}"
@@ -551,6 +572,26 @@ def predict_date(date: str, refresh: bool = False,
         weather_fn=lambda g: forecast_weather(g))
     feats_df = feats_df.merge(flags, on=["game_pk", "batter"], how="left")
 
+    # Phase 4 promoted features (T/G/P2, 2026-08-05): computed live and
+    # strictly as-of from the raw stores (transactions, drag, schedule
+    # venue sequence, per-pitch arm angles). Best-effort: on failure the
+    # 11 columns stay NaN (LightGBM's native missing path) and the board
+    # still ships — with a loud warning, since production now trains on
+    # them.
+    try:
+        from hrmodel.build.phase4_track1 import (
+            compute_for_slate as _t1_compute,
+            live_streams as _t1_streams,
+        )
+        t1 = _t1_compute(feats_df,
+                         **_t1_streams(feats_df["batter"].astype(int)
+                                       .tolist()))
+        feats_df = feats_df.merge(t1, on=["batter", "game_pk"],
+                                  how="left", validate="one_to_one")
+    except Exception as e:  # noqa: BLE001
+        log.warning("track1 live features FAILED (%s) — T/G/P2 features "
+                    "degrade to NaN for this board", e)
+
     if model_subdir:
         subdir = model_subdir
     else:
@@ -577,6 +618,37 @@ def predict_date(date: str, refresh: bool = False,
         feats_df["p_candidate"] = p_shadow
     except Exception as e:  # noqa: BLE001 - shadow is best-effort
         log.warning("candidate shadow scoring skipped: %s", e)
+
+    # p_prev shadow (Phase 4 promotion, 2026-08-05): the immediately
+    # prior production artifact, preserved at production_prev/ by the
+    # retrain. Comparison column only.
+    feats_df["p_prev"] = np.nan
+    try:
+        prev_dir = config.MODELS_DIR / "hr_model" / "production_prev"
+        if (prev_dir / "model.txt").exists():
+            pm_prev, pi_prev, pf_prev, _ = load_model("production_prev")
+            for c in pf_prev:
+                if c not in feats_df.columns:
+                    feats_df[c] = np.nan
+            feats_df["p_prev"] = pi_prev.predict(
+                pm_prev.predict(feats_df[pf_prev]))
+    except Exception as e:  # noqa: BLE001
+        log.warning("p_prev shadow scoring skipped: %s", e)
+
+    # p_track2 shadow (Phase 4 Part 2, 2026-08-05): frozen +A3+W2 model
+    # (<=2025 vintage), A3/W2 features computed live. Never used for
+    # ranking, sleepers, or market edges; postmortem grades it daily
+    # (rookie slice is the live question). >= 3 weeks of graded days
+    # before any promotion discussion.
+    feats_df["p_track2"] = np.nan
+    feats_df["career_bbe"] = np.nan
+    try:
+        from hrmodel.model.p_track2 import track2_predict
+        p_t2, career_bbe = track2_predict(feats_df)
+        feats_df["p_track2"] = p_t2
+        feats_df["career_bbe"] = career_bbe
+    except Exception as e:  # noqa: BLE001
+        log.warning("p_track2 shadow scoring skipped: %s", e)
 
     contrib = model.predict(X, pred_contrib=True)[:, :-1]
     order = np.argsort(-np.abs(contrib), axis=1)[:, :5]
@@ -636,7 +708,8 @@ def predict_date(date: str, refresh: bool = False,
                                              feats_df["p_hr"], date)
 
     out_cols = ["batter_name", "team", "opponent", "starter_name", "park",
-                "p_hr", "p_candidate", "p_baseline", "vs_norm",
+                "p_hr", "p_candidate", "p_prev", "p_track2", "career_bbe",
+                "p_baseline", "vs_norm",
                 "day_pctile", "lift", "score",
                 "sleeper_rank"] + MARKET_COLS + [
                 "market_open", "market_now", "market_move_pp",

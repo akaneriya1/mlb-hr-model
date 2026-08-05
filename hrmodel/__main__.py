@@ -72,14 +72,24 @@ def rebuild_zones() -> None:
 
 @app.command("retrain-production")
 def retrain_production() -> None:
-    """Weekly production retrain: rebuild zone surfaces, then alpha=1.0
-    on all built slate data, isotonic + top-shrink calibration cross-fit
-    on 5 temporal folds (g re-tuned automatically)."""
-    from hrmodel.build import zonefit
+    """Weekly production retrain: rebuild zone surfaces + Track 1
+    side-tables (transactions/drag refreshed first), then the promoted
+    502-feature configuration (base+T+G+P2, Phase 4) on all built slate
+    data, isotonic + top-shrink calibration cross-fit on 5 temporal
+    folds (g re-tuned automatically). The outgoing artifact is preserved
+    at production_prev/ and served as the p_prev shadow."""
+    import datetime as _dt
+
+    from hrmodel.build import phase4_track1, zonefit
+    from hrmodel.ingest import drag as drag_mod
+    from hrmodel.ingest import transactions as tx_mod
     from hrmodel.model.production import retrain_production as _retrain
 
     zonefit.build_cell_tables(force=True)
     zonefit.batter_class_events(force=True)
+    tx_mod.build_season(_dt.date.today().year, force=True)
+    drag_mod.build()
+    phase4_track1.build_all()
     _retrain()
 
 

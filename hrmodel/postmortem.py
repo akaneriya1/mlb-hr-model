@@ -77,6 +77,11 @@ N_DECILES = 10
 DRIFT_MIN_DISAGREE_PP = 2.0
 # signed drifts are rounded to 2dp; a rounded 0.00pp move counts as flat
 DRIFT_FLAT_EPS_PP = 0.005
+# multi-model arbiter (Phase 4 Part 3): every prediction column graded
+# when present on a board; p_track2's rookie slice is the live question
+MODEL_COLS = ("p_hr", "p_candidate", "p_prev", "p_track2")
+ROOKIE_BBE = 200.0
+TRACK2_MIN_GRADED_DAYS = 21   # >= 3 weeks before promotion discussion
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +348,47 @@ def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
         obs[h["decile"] - 1] += 1
     exp = [round(float(scope.loc[scope["decile"] == d + 1, "p_hr"].sum()), 2)
            for d in range(N_DECILES)]
+
+    # Multi-model arbiter (Phase 4 Part 3, 2026-08-05): score every
+    # prediction column present on this board over the SAME scope rows
+    # (binary outcome: did the row's batter homer in this board's games).
+    # Sums are stored so cumulative tallies aggregate exactly across
+    # days; per-day log loss = sum_ll / n.
+    y_scope = scope.index.isin(hit_rows).astype(float)
+    models = {}
+    for col in MODEL_COLS:
+        if col not in scope.columns:
+            continue
+        p = pd.to_numeric(scope[col], errors="coerce").to_numpy(float)
+        m = np.isfinite(p)
+        if m.sum() == 0:
+            continue
+        pc = np.clip(p[m], 1e-6, 1 - 1e-6)
+        yv = y_scope[m]
+        models[col] = {
+            "n": int(m.sum()), "hits": int(yv.sum()),
+            "expected": round(float(pc.sum()), 2),
+            "sum_ll": float(-(yv * np.log(pc)
+                              + (1 - yv) * np.log(1 - pc)).sum()),
+            "sum_brier": float(((pc - yv) ** 2).sum())}
+    # rookie slice (< ROOKIE_BBE career BBE): p_track2 vs p_hr — the
+    # live question for the +A3+W2 shadow
+    rookie = None
+    if "career_bbe" in scope.columns and "p_track2" in scope.columns:
+        cb = pd.to_numeric(scope["career_bbe"], errors="coerce").to_numpy(float)
+        pt = pd.to_numeric(scope["p_track2"], errors="coerce").to_numpy(float)
+        ph = pd.to_numeric(scope["p_hr"], errors="coerce").to_numpy(float)
+        m = np.isfinite(cb) & (cb < ROOKIE_BBE) & np.isfinite(pt) & np.isfinite(ph)
+        if m.sum() > 0:
+            yv = y_scope[m]
+            rookie = {"n": int(m.sum()), "hits": int(yv.sum())}
+            for tag, arr in (("p_track2", pt), ("p_hr", ph)):
+                pc = np.clip(arr[m], 1e-6, 1 - 1e-6)
+                rookie[f"sum_ll_{tag}"] = float(
+                    -(yv * np.log(pc) + (1 - yv) * np.log(1 - pc)).sum())
+                rookie[f"sum_brier_{tag}"] = float(((pc - yv) ** 2).sum())
+                rookie[f"expected_{tag}"] = round(float(pc.sum()), 2)
+
     return {
         "n_board": int(len(b)),
         "homerers": homerers,
@@ -354,6 +400,8 @@ def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
                   "expected": round(float(scope.loc[radar_rows, "p_hr"].sum()), 2),
                   "n_rows": int(len(radar_rows))},
         "deciles": {"observed": obs, "expected": exp},
+        "models": models,
+        "rookie": rookie,
     }
 
 
@@ -416,6 +464,7 @@ def _grade_day(date: str, files: list[Path],
            "radar": {"hits": 0, "expected": 0.0, "n_rows": 0},
            "deciles": {"observed": [0] * N_DECILES,
                        "expected": [0.0] * N_DECILES},
+           "models": {}, "rookie": None,
            "first_pitch_utc": f"{first_pitch:%Y-%m-%d %H:%M}Z"}
     board_frames: dict[Path, pd.DataFrame] = {}
     for bp in sorted(per_board, key=_mtime_utc):
@@ -442,6 +491,18 @@ def _grade_day(date: str, files: list[Path],
         day["deciles"]["expected"] = [
             round(a + b, 2) for a, b in zip(day["deciles"]["expected"],
                                             part["deciles"]["expected"])]
+        for col, ms in part.get("models", {}).items():
+            agg = day["models"].setdefault(
+                col, {"n": 0, "hits": 0, "expected": 0.0,
+                      "sum_ll": 0.0, "sum_brier": 0.0})
+            for f in agg:
+                agg[f] += ms[f]
+            agg["expected"] = round(agg["expected"], 2)
+        if part.get("rookie"):
+            rk = day["rookie"] or {k: 0 for k in part["rookie"]}
+            for f, v in part["rookie"].items():
+                rk[f] = rk.get(f, 0) + v
+            day["rookie"] = rk
     day["homerers"].sort(key=lambda h: h["rank"])
     n_ungraded_games = sum(
         1 for pk, k in game2matchup.items() if matchup_board[k] is None)
@@ -538,6 +599,24 @@ def _day_lines(day: dict) -> list[str]:
         lines.append(_drift_day_line(drift, "market", "morning"))
     if day.get("drift_open") is not None:
         lines.append(_drift_day_line(day["drift_open"], "open→cl", "open"))
+    models = day.get("models") or {}
+    if models:
+        parts = []
+        for col in MODEL_COLS:
+            if col in models and models[col]["n"] > 0:
+                m = models[col]
+                parts.append(f"{col} {m['sum_ll'] / m['n']:.4f}")
+        if parts:
+            n_ref = models.get("p_hr", {}).get("n", 0)
+            lines.append("  models : per-day log loss — " + " | ".join(parts)
+                         + f" (n={n_ref})")
+    rk = day.get("rookie")
+    if rk and rk.get("n"):
+        lines.append(
+            f"  rookie : (<{ROOKIE_BBE:.0f} career BBE) n={rk['n']}, "
+            f"{rk['hits']} HR — ll p_track2 "
+            f"{rk['sum_ll_p_track2'] / rk['n']:.4f} vs p_hr "
+            f"{rk['sum_ll_p_hr'] / rk['n']:.4f}")
     return lines
 
 
@@ -588,6 +667,54 @@ def _cumulative(days: list[dict]) -> list[str]:
     lines += _pooled_drift_lines(
         [d["drift_open"] for d in days if d.get("drift_open")],
         "open→cl", "open")
+    lines += _model_arbiter_lines(days)
+    return lines
+
+
+def _model_arbiter_lines(days: list[dict]) -> list[str]:
+    """Cumulative multi-model comparison (Phase 4 Part 3): every
+    prediction column graded on the days it was present, plus the
+    p_track2-vs-p_hr rookie slice and the 3-week promotion clock."""
+    agg: dict[str, dict] = {}
+    for d in days:
+        for col, m in (d.get("models") or {}).items():
+            a = agg.setdefault(col, {"n": 0, "hits": 0, "expected": 0.0,
+                                     "sum_ll": 0.0, "sum_brier": 0.0,
+                                     "days": 0})
+            for f in ("n", "hits", "expected", "sum_ll", "sum_brier"):
+                a[f] += m[f]
+            a["days"] += 1
+    if not agg:
+        return []
+    lines = ["  MODEL ARBITER (cumulative; every column graded when "
+             "present):"]
+    for col in MODEL_COLS:
+        if col not in agg or agg[col]["n"] == 0:
+            continue
+        a = agg[col]
+        lines.append(
+            f"    {col:<11}: {a['days']:>3d} day(s), {a['n']:>6d} rows — "
+            f"log loss {a['sum_ll'] / a['n']:.5f}, Brier "
+            f"{a['sum_brier'] / a['n']:.5f}, {a['hits']} HR vs "
+            f"{a['expected']:.1f} expected")
+    rks = [d["rookie"] for d in days if d.get("rookie")]
+    if rks:
+        n = sum(r["n"] for r in rks)
+        hits = sum(r["hits"] for r in rks)
+        ll_t2 = sum(r["sum_ll_p_track2"] for r in rks) / n
+        ll_hr = sum(r["sum_ll_p_hr"] for r in rks) / n
+        exp_t2 = sum(r.get("expected_p_track2", 0.0) for r in rks)
+        exp_hr = sum(r.get("expected_p_hr", 0.0) for r in rks)
+        lines.append(
+            f"    rookie slice (<{ROOKIE_BBE:.0f} BBE): {n} rows, {hits} HR"
+            f" — ll p_track2 {ll_t2:.5f} vs p_hr {ll_hr:.5f} "
+            f"(Δ {ll_t2 - ll_hr:+.5f}); expected p_track2 {exp_t2:.1f} / "
+            f"p_hr {exp_hr:.1f}")
+    n_t2_days = agg.get("p_track2", {}).get("days", 0)
+    lines.append(
+        f"    p_track2 promotion clock: {n_t2_days}/"
+        f"{TRACK2_MIN_GRADED_DAYS} graded days accumulated (>= 3 weeks "
+        f"required before any promotion discussion)")
     return lines
 
 

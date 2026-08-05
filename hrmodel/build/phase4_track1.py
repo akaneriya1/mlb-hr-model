@@ -253,10 +253,14 @@ def _drag_asof(slate: pd.DataFrame, d: pd.DataFrame) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
-def build_season(season: int, tx: pd.DataFrame, travel: pd.DataFrame,
-                 bd: pd.DataFrame, drag: pd.DataFrame,
-                 arm_per_game: pd.DataFrame) -> pd.DataFrame:
-    slate = pd.read_parquet(slate_path(season))
+def compute_for_slate(slate: pd.DataFrame, tx: pd.DataFrame,
+                      travel: pd.DataFrame, bd: pd.DataFrame,
+                      drag: pd.DataFrame,
+                      arm_per_game: pd.DataFrame) -> pd.DataFrame:
+    """T/G/P2 features for an arbitrary slate-shaped frame (needs batter,
+    game_pk, ts, official_date, season, opp_team_id, starter_id). Used by
+    the season builders AND the live predict path (the promoted
+    production model consumes these at prediction time)."""
     out = slate[["batter", "game_pk"]].copy()
 
     # --- Group T ---
@@ -291,6 +295,21 @@ def build_season(season: int, tx: pd.DataFrame, travel: pd.DataFrame,
     out["p2t_drag_cd"] = _drag_asof(slate, drag)
     out["p2t_starter_arm_angle"] = _starter_arm_angle(slate, arm_per_game)
     return out
+
+
+def build_season(season: int, tx: pd.DataFrame, travel: pd.DataFrame,
+                 bd: pd.DataFrame, drag: pd.DataFrame,
+                 arm_per_game: pd.DataFrame) -> pd.DataFrame:
+    return compute_for_slate(pd.read_parquet(slate_path(season)), tx,
+                             travel, bd, drag, arm_per_game)
+
+
+def live_streams(batters: list[int]) -> dict:
+    """All shared inputs for compute_for_slate, current as of the stored
+    raw data. ``batters``: ids needing birthdates (cache-refreshing)."""
+    return {"tx": load_transactions(), "travel": _team_travel_table(),
+            "bd": birthdates(sorted(set(batters))), "drag": _load_drag(),
+            "arm_per_game": _arm_angle_per_game()}
 
 
 def build_all(seasons: list[int] | None = None) -> None:
