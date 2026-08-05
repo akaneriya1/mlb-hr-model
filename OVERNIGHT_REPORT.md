@@ -1961,3 +1961,31 @@ match). Production retrained on the promoted configuration:
   the 11 columns to NaN rather than killing the board);
   `predict --refresh` keeps transactions/drag/AAA current; runbook
   updated accordingly.
+
+## Part 2 — p_track2 shadow deployed (2026-08-05 08:47)
+
+Per authorization, **+A3+W2** (not the tie-break's W2-only) ships as the
+`p_track2` shadow. Rationale recorded verbatim in the authorization
+above: the rookie slice was the pre-registered evaluation axis for A3
+and its evidence (+0.00047 @ 3.9x SE over +W2, overprediction halved)
+warrants live testing; the tie-break governed selection, deployment is
+the designated venue for slice-driven hypotheses.
+
+- Artifact `data/models/research/p_track2/`: single seed-42 LightGBM,
+  527 features (491 + A3 + W2), trained on 417,024 rows <= 2025 exactly
+  as B3 evaluated it (early stop on the 2026 Mar-Jul holdout,
+  best_iter 404, raw holdout logloss 0.34660), calibrated on that same
+  holdout (29,736 rows post-refresh) with the standard isotonic +
+  top-shrink — pooled-g curve selected **g_ship 0.80**. Meta documents
+  the frozen vintage (`train_end_season: 2025`,
+  `calibration_window: 2026-03-01..2026-07-31`, `frozen_vintage: true`)
+  and the deployment rationale; weekly retrains never touch it.
+- Predict integration: `p_track2` + `career_bbe` (career MLB BBE at
+  prediction, keys the rookie slice) in the daily CSV; player card
+  shows all three shadows (p_candidate | p_prev | p_track2). A3/W2
+  features are computed LIVE and strictly as-of per board (AAA store
+  refreshed in `--refresh`); scoring is best-effort — a failure
+  degrades the columns to NaN with a warning.
+- NO promotion path tonight: `p_track2` is graded by the postmortem
+  arbiter (Part 3) and **>= 21 graded days are required before any
+  promotion discussion**.
