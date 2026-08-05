@@ -1475,3 +1475,98 @@ pull-air + FB-EV + squared-up + age) remains shelved and is the
 RECORDED NEXT CANDIDATE per the amendment. The half-life null result
 stands as the measured answer on recency weighting. No further research
 initiatives without authorization.
+
+---
+
+## Phase 4 — thin-history priors + new-signal features, two-track evaluation (2026-08-04 22:29, authorized)
+
+Protocol restated before any building. Production
+(`data/models/hr_model/production/`), the `p_candidate` shadow column,
+and the daily predict/collect-odds/postmortem routine stay untouched
+throughout. Nothing upstream of the feature store is modified and no
+existing test is modified, EXCEPT the explicitly authorized extension of
+`test_submodel_boundaries.py` (leaderboard snapshot-max-date
+assertions). Overnight protocol: commit at every stage boundary,
+record-before-overwrite, three distinct attempts then stop rather than
+weakening anything. All selection on validation via the pre-registered
+mechanical rules below. **Two hard stops, both requiring authorization:
+(#1) after B2's tables — the single frozen-test pass for any Track 1
+selection does NOT run tonight; (#2) after B3's tables — deployment of
+any Track 2 winner as a second shadow column (`p_track2`, never
+promotion) does NOT happen tonight.** Stop after B3's tables.
+
+### Pre-registered design
+
+**Stage B0 — ingestion** (all resumable with manifests, polite delays):
+
+- **B0.1 MLB transactions 2016→present** (StatsAPI transactions
+  endpoint): per-season parquet of (player_id, date, type) covering
+  recalls, selections, options, IL placements/activations, DFAs,
+  trades, debut-relevant moves. MLBAM person ids are consistent across
+  majors/minors — verified on known call-ups and documented.
+- **B0.2 AAA Statcast 2023→present, sport_id 11 ONLY** (Savant
+  minor-league search CSV): daily pulls mirroring the MLB statcast
+  ingester — per-day parquet, empty/failed manifests, resumable,
+  ~2,700 games/season expected; EV/LA/spray/outcome + available pitch
+  fields kept.
+- **B0.3 Wave-2 leaderboards** (Savant leaderboard CSVs): attack angle,
+  ideal-attack-angle rate, swing path tilt, attack direction (data
+  begins April 2024); pitcher arm angle (2020+). LEAKAGE-CRITICAL:
+  season-to-date values pulled today contain future information vs
+  historical game dates. First investigate custom date-range parameters
+  on the CSV endpoints; if supported, build monthly as-of snapshots
+  (values through month M usable only for games after M ends). If not,
+  restrict to prior-season values + forward-collected monthly snapshots
+  starting now, documented honestly. `test_submodel_boundaries.py`
+  extended: every leaderboard-derived table carries snapshot-max-date
+  metadata asserted < usage date.
+
+**Stage B1 — feature groups** (switchable side-tables keyed
+(batter, game_pk) under `data/features/research/phase4/`, joined in
+study code only, built on the existing as-of engine):
+
+- **Group T** (Track 1): `t_days_since_callup` (capped 60, NaN if
+  none), `t_is_debut_window` (career MLB PA < 150 AND recalled/selected
+  within 14 days), `t_days_since_il_return` (capped 30),
+  `t_callup_x_careerpa` (call-up-recency x career-PA interaction).
+  Backtestable 2016+.
+- **Group G** (Track 1): `g_batter_age` at game date + `g_batter_age_sq`
+  (birthdates from the existing `data/raw/players/birthdates.parquet`,
+  refreshed for new ids).
+- **Group P2** (Track 1 probes, ONE bundle): eastward-timezone-shift
+  flag + days-since-travel for the PITCHING team (schedule venue
+  sequence); seasonal mean drag coefficient (Drag Dashboard backing
+  JSON; trailing-to-date season mean, as-of); pitcher arm-angle main
+  effect if B0.3's as-of construction permits.
+- **Group A3** (Track 2): AAA priors — shrunk AAA barrel rate,
+  hard-hit, pull-air, mean/p90 EV, HR-per-BBE over trailing AAA
+  windows, entering the model ONLY for batters with < 200 MLB BBE at
+  prediction time (blend weight decaying with MLB sample), strictly
+  as-of on AAA game dates.
+- **Group W2** (Track 2): batter attack angle, ideal-attack-angle rate,
+  swing path tilt, attack direction (as-of per B0.3) + batter-attack-
+  angle x pitcher-arm-angle interaction.
+
+**Stage B2 — Track 1 evaluation** (classic split: train <=2022, val
+2023). 10-seed studies (seeds 110..119, the Phase-2 machinery),
+production config `97a4a8501759`, early stop on val hr_binary, on:
+base(491); base+T; base+G; base+T+G; base+T+G+P2. Pre-registered
+mechanical rule (amended form): select best mean val log loss iff
+>= 0.0002 better than base AND >= 2.5x SE of the paired seed-mean
+difference (sd(diffs, ddof=1)/sqrt(10)); tie-break simpler (fewer
+groups; a simpler passing config within 0.0001 of the argmin wins).
+Top-decile ECE and val-Q5 overshoot reported per config alongside (raw
+val predictions, same machinery as Phases 1-2). HARD STOP #1: tables +
+selection; no frozen-test pass tonight.
+
+**Stage B3 — Track 2 evaluation** (forward split, run AFTER B2's tables
+are written). A3/W2 have no 2023 data, so the classic split cannot
+judge them. Train <= 2025 (2024-2025 included — **this consumes the old
+frozen test for Track 2 models only**, documented as such); validate on
+2026 March-July as a new temporal holdout. 10 seeds on: track2-base
+(the 491 features retrained <=2025, the fair comparator); +A3; +W2;
++A3+W2. Same mechanical rule vs track2-base. Rookie/thin-history slice
+(< 200 career BBE at prediction time) reported separately — A3's thesis
+lives there. HARD STOP #2: tables + selection; any `p_track2` shadow
+deployment awaits authorization and >= 3 weeks of live postmortem
+grading.
