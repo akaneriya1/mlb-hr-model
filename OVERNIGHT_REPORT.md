@@ -1989,3 +1989,26 @@ the designated venue for slice-driven hypotheses.
 - NO promotion path tonight: `p_track2` is graded by the postmortem
   arbiter (Part 3) and **>= 21 graded days are required before any
   promotion discussion**.
+
+## Part 3 — postmortem is now the multi-model arbiter (2026-08-05)
+
+`postmortem.py` extended (grading logic for existing sections
+untouched; existing 8 postmortem tests green unmodified):
+
+- **Every prediction column present on a graded board is scored**
+  (`p_hr`, `p_candidate`, `p_prev`, `p_track2`) over the same
+  per-board scope rows the decile grading uses, against the binary
+  did-he-homer outcome: per-day log loss line in each day's block, and
+  a cumulative **MODEL ARBITER** section (days present, rows, log
+  loss, Brier, hits vs expected per column — sums stored in the
+  per-day JSON so cumulative tallies aggregate exactly; columns absent
+  from older boards simply don't contribute).
+- **Rookie-slice breakdown** (< 200 career MLB BBE via the new
+  `career_bbe` column): cumulative `p_track2` vs `p_hr` log loss with
+  the delta printed — the live question the +A3+W2 deployment exists
+  to answer.
+- **Promotion clock printed in every report**: "p_track2 promotion
+  clock: N/21 graded days accumulated (>= 3 weeks required before any
+  promotion discussion)."
+- Graded-day immutability unchanged (grade-once; old graded days keep
+  their stored shape and are skipped, not re-graded).
