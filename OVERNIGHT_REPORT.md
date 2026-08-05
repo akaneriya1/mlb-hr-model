@@ -2012,3 +2012,44 @@ untouched; existing 8 postmortem tests green unmodified):
   promotion discussion)."
 - Graded-day immutability unchanged (grade-once; old graded days keep
   their stored shape and are skipped, not re-graded).
+
+## Close-out verification (2026-08-05 09:15) — daily routine end-to-end
+
+`predict --date 2026-08-05` re-run on the promoted artifact: exit 0,
+**zero warnings** (all live feature paths and all three shadows
+scored), 270 batters, archive copy landed.
+
+Five standard sanity checks — ALL PASS:
+1. p_hr range [0.013, 0.310];
+2. sum p_hr 35.8 (~31-36 expected at 270 rows);
+3. board top-5 = Alvarez, Caminero, Schwarber, Langeliers, Ohtani —
+   plausible;
+4. lineups posted, starter_known 100%;
+5. production meta current (train_data_end 2026-08-04, config
+   base+T+G+P2, g 0.90).
+
+Shadow coverage 100% on all of p_candidate / p_prev / p_track2 /
+career_bbe. corr(p_hr, p_prev) 0.973 — the promoted model agrees with
+its predecessor in the bulk and differs where the new features bind.
+corr(p_hr, p_track2) 0.953. On the 38 rookie rows (< 200 career BBE):
+mean p_track2 0.1005 vs p_hr 0.1066 — the AAA-prior shrinkage visibly
+pulls rookie levels down on day one, exactly the deployed hypothesis.
+
+Before/after top-25 (before board archived pre-retrain on the old
+artifact, same morning): 19/25 names shared; biggest moves down
+Goodman -0.042, Caminero -0.036, Wood -0.025; in: Burger, Adames,
+Walker, Neto, Eldridge, Montgomery; out: De La Cruz, Suárez,
+Hernández, García Jr., Stewart, Steer. Both boards are archived
+(before 2026-08-05T0837, after T0913) so the postmortem grades the one
+actually standing at each game's first pitch.
+
+Postmortem run: graded 2026-08-04 (boards predating the deployment
+carry p_hr/p_candidate only — correctly scored just those; per-day
+line p_hr 0.3239 vs p_candidate 0.3276), MODEL ARBITER cumulative
+section rendering, **promotion clock 0/21** (p_track2 first appears on
+today's boards, so its clock starts with tomorrow's grading).
+
+**Full battery: 50/50 PASS (7:42).** All four parts committed
+separately. Production now serves the Phase 4 configuration; p_prev
+and p_track2 accumulate live evidence daily; postmortem is the
+arbiter. STOP.
