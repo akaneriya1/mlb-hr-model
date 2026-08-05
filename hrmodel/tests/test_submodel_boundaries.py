@@ -247,3 +247,185 @@ def test_thin_batters_zeroed():
         "thin batters must have zero latent vectors")
     fat = df[df["emb_thin"] == 0]
     assert (fat[lat_cols].abs().sum(axis=1) > 0).mean() > 0.99
+
+
+# ---------------------------------------------------------------------------
+# 4. Phase 4 side-tables: transactions/drag/wave-2/AAA temporal boundaries
+# ---------------------------------------------------------------------------
+def _slate_with_track(track: int, season: int) -> pd.DataFrame | None:
+    from hrmodel.build.phase4_track1 import track1_path
+    from hrmodel.build.phase4_track2 import track2_path
+    from hrmodel.build.slate import slate_path
+
+    p = (track1_path if track == 1 else track2_path)(season)
+    if not (p.exists() and slate_path(season).exists()):
+        return None
+    sl = pd.read_parquet(slate_path(season),
+                         columns=["batter", "game_pk", "ts",
+                                  "official_date", "season"])
+    return sl.merge(pd.read_parquet(p), on=["batter", "game_pk"],
+                    validate="one_to_one")
+
+
+def test_phase4_transactions_asof_brute_force():
+    """t_days_since_callup must equal the capped day gap to the latest
+    recall/select transaction with date <= official_date — recomputed
+    independently per sampled row from the raw transactions parquet."""
+    from hrmodel.build.phase4_track1 import CALLUP_CAP
+    from hrmodel.ingest.transactions import TRANSACTIONS_DIR, load_all
+
+    df = _slate_with_track(1, 2023)
+    if df is None or not TRANSACTIONS_DIR.exists():
+        pytest.skip("phase4 track1 side-tables not built yet")
+    tx = load_all()
+    tx = tx[tx["move"].isin(["recall", "select"])]
+    tx["date"] = pd.to_datetime(tx["date"])
+    rng = np.random.default_rng(42)
+    sample = df.sample(250, random_state=42)
+    n_val = 0
+    for _, row in sample.iterrows():
+        gdate = pd.Timestamp(row["official_date"])
+        mine = tx[(tx["player_id"] == row["batter"]) & (tx["date"] <= gdate)]
+        if len(mine) == 0:
+            assert np.isnan(row["t_days_since_callup"]), (
+                f"batter {row['batter']} {gdate.date()}: no transaction on "
+                "record but feature is not NaN")
+            continue
+        expect = min((gdate - mine["date"].max()).days, CALLUP_CAP)
+        assert row["t_days_since_callup"] == expect, (
+            f"batter {row['batter']} {gdate.date()}: stored "
+            f"{row['t_days_since_callup']} != recomputed {expect}")
+        n_val += 1
+    assert n_val > 100, "too few rows with call-up history verified"
+
+
+def test_phase4_drag_asof_brute_force():
+    """p2t_drag_cd must equal the mean of the league daily drag
+    coefficient over THIS season's dates STRICTLY BEFORE the game date
+    (previous season's full mean on opening days)."""
+    from hrmodel.build.phase4_track1 import DRAG_PATH
+
+    df = _slate_with_track(1, 2023)
+    if df is None or not DRAG_PATH.exists():
+        pytest.skip("phase4 track1 side-tables not built yet")
+    d = pd.read_parquet(DRAG_PATH)
+    d["_date"] = pd.to_datetime(d["game_date"])
+    sample = df.sample(60, random_state=7)
+    for _, row in sample.iterrows():
+        gdate = pd.Timestamp(row["official_date"])
+        prior = d[(d["year"] == row["season"]) & (d["_date"] < gdate)]
+        if len(prior) == 0:
+            expect = d[d["year"] == row["season"] - 1]["mean_cd"].mean()
+        else:
+            expect = prior["mean_cd"].mean()
+        assert abs(row["p2t_drag_cd"] - expect) < 1e-9
+
+
+def test_phase4_arm_angle_epoch():
+    """Raw statcast has no arm_angle before 2020 — pre-2020 side-tables
+    must be all-NaN for the arm-angle feature, and it must be well
+    populated once the field exists."""
+    for season, lo, hi in ((2016, 0.0, 0.0), (2019, 0.0, 0.0),
+                           (2022, 0.9, 1.0), (2023, 0.9, 1.0)):
+        df = _slate_with_track(1, season)
+        if df is None:
+            pytest.skip("phase4 track1 side-tables not built yet")
+        cov = df["p2t_starter_arm_angle"].notna().mean()
+        assert lo <= cov <= hi, (
+            f"season {season}: arm-angle coverage {cov:.3f} outside "
+            f"[{lo}, {hi}]")
+
+
+def test_phase4_w2_wave2_boundary():
+    """Wave-2 swing fields begin 2024-04-02: every W2 column must be
+    all-NaN for slate seasons <= 2023 and NaN on 2024 rows dated before
+    any tracked swing could exist."""
+    from hrmodel.build.phase4_track2 import W2_COLS
+
+    df23 = _slate_with_track(2, 2023)
+    df24 = _slate_with_track(2, 2024)
+    if df23 is None or df24 is None:
+        pytest.skip("phase4 track2 side-tables not built yet")
+    assert df23[list(W2_COLS)].isna().all().all(), (
+        "W2 values exist in 2023 — before wave-2 tracking began")
+    early = df24[df24["official_date"] <= "2024-04-02"]
+    val_cols = [c for c in W2_COLS if not c.endswith("_n")]
+    assert early[val_cols].isna().all().all(), (
+        "W2 values exist on/before 2024-04-02")
+
+
+def test_phase4_w2_asof_brute_force():
+    """w2_attack_angle_100 recomputed independently (pandas, raw pitch
+    files) for sampled rows: last 100 tracked swings strictly before the
+    row's first pitch, shrunk with k=100 toward the trailing-365d league
+    mean over (date-365, date-1]."""
+    from hrmodel.build.phase4_track2 import _swing_stream
+
+    df = _slate_with_track(2, 2025)
+    if df is None:
+        pytest.skip("phase4 track2 side-tables not built yet")
+    sw = _swing_stream()
+    sw = sw.sort_values(["ts", "seq"], kind="mergesort")
+    sw["_date"] = sw["ts"].dt.normalize()
+    daily = sw.groupby("_date")["aa_v"].agg(["sum", "count"])
+    sample = df[df["w2_attack_angle_100"].notna()].sample(
+        20, random_state=42)
+    for _, row in sample.iterrows():
+        ts = pd.Timestamp(row["ts"])
+        if ts.tzinfo is None:
+            ts = ts.tz_localize("UTC")
+        mine = sw[(sw["batter"] == row["batter"]) & (sw["ts"] < ts)]
+        last = mine.tail(100)
+        day = ts.normalize()
+        win = daily[(daily.index >= day - pd.Timedelta(days=365))
+                    & (daily.index <= day - pd.Timedelta(days=1))]
+        lg = win["sum"].sum() / win["count"].sum()
+        expect = (last["aa_v"].sum() + 100.0 * lg) / (len(last) + 100.0)
+        assert abs(row["w2_attack_angle_100"] - expect) < 1e-9, (
+            f"batter {row['batter']} {ts}: stored "
+            f"{row['w2_attack_angle_100']:.6f} != brute {expect:.6f}")
+
+
+def test_phase4_a3_gate_and_visibility():
+    """A3 columns must be NaN wherever the thin-history gate is closed
+    (a3_weight == 0), all-NaN for seasons before AAA data exists, and a
+    sampled row's a3_hr_bbe_400 must reproduce from raw AAA files with
+    each AAA game visible only from game_date + 36h."""
+    from hrmodel.build.phase4_track2 import (
+        A3_COLS,
+        AAA_DIR,
+        _aaa_bbe_stream,
+    )
+
+    df22 = _slate_with_track(2, 2022)
+    df26 = _slate_with_track(2, 2026)
+    if (df22 is None or df26 is None
+            or df26["a3_hr_bbe_400"].notna().sum() == 0):
+        pytest.skip("phase4 track2 A3 side-tables not built yet")
+    assert df22[list(A3_COLS)].isna().all().all(), (
+        "A3 values exist in 2022 — before AAA statcast begins")
+    stat_cols = [c for c in A3_COLS
+                 if c not in ("a3_weight", "a3_mlb_bbe_n", "a3_aaa_bbe_n")]
+    closed = df26[df26["a3_weight"] == 0]
+    assert len(closed) > 1000
+    assert closed[stat_cols].isna().all().all(), (
+        "A3 stat values leak outside the <200-MLB-BBE gate")
+
+    aaa = _aaa_bbe_stream().sort_values(["ts", "seq"], kind="mergesort")
+    aaa["_date"] = aaa["ts"].dt.normalize()
+    daily = aaa.groupby("_date")["is_hr"].agg(["sum", "count"])
+    sample = df26[df26["a3_hr_bbe_400"].notna()].sample(15, random_state=3)
+    for _, row in sample.iterrows():
+        ts = pd.Timestamp(row["ts"])
+        if ts.tzinfo is None:
+            ts = ts.tz_localize("UTC")
+        mine = aaa[(aaa["batter"] == row["batter"]) & (aaa["ts"] < ts)]
+        last = mine.tail(400)
+        day = ts.normalize()
+        win = daily[(daily.index >= day - pd.Timedelta(days=365))
+                    & (daily.index <= day - pd.Timedelta(days=1))]
+        lg = win["sum"].sum() / win["count"].sum()
+        expect = (last["is_hr"].sum() + 60.0 * lg) / (len(last) + 60.0)
+        assert abs(row["a3_hr_bbe_400"] - expect) < 1e-9, (
+            f"batter {row['batter']} {ts}: stored "
+            f"{row['a3_hr_bbe_400']:.6f} != brute {expect:.6f}")
