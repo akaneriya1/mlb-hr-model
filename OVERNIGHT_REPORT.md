@@ -1756,3 +1756,93 @@ veterans — a genuinely different population, as the A3 thesis assumes.
 additions + the 6 new Phase 4 boundary tests, now exercising real data
 (A3 gate/visibility brute-force included; nothing skipped in the
 boundary file: 13/13).
+
+### B3 — Track 2 evaluation: COMPLETE (2026-08-05 02:11). HARD STOP #2
+
+Forward split as pre-registered: train <= 2025 = 417,024 rows
+(**the old frozen test 2024-2025 is hereby CONSUMED for Track 2 models
+only** — these fits saw it as training data; the Stage-9/Phase-1/2
+frozen-test numbers remain valid for their own artifacts, and Track 1
+remains judged on the classic split); val = 2026-03-01..2026-07-31,
+29,646 rows, of which **4,860 rookie rows** (< 200 career MLB BBE at
+prediction; realized HR rate 0.090 vs 0.120 overall). 10 seeds 110-119,
+production config, early stop on val hr_binary, raw-prediction
+diagnostics; Q5 vs the 2026 closing-consensus archive. Full tables:
+`data/reports/phase4_study.md` + `phase4_track2.json`.
+
+| config | n_feat | mean logloss (sd) | mean AUC | eceT | q5 | rookie ll | rookie AUC | rookie gap |
+|---|---|---|---|---|---|---|---|---|
+| track2-base | 491 | 0.34537 (0.00007) | 0.6301 | 0.00815 | -0.0037 | 0.29584 | 0.6169 | +0.0088 |
+| +A3 | 510 | 0.34528 (0.00007) | 0.6305 | 0.00775 | -0.0035 | 0.29541 | 0.6202 | +0.0062 |
+| **+W2** | 508 | 0.34511 (0.00007) | 0.6316 | 0.00730 | +0.0011 | 0.29532 | 0.6188 | +0.0064 |
+| +A3+W2 | 527 | **0.34507 (0.00013)** | **0.6318** | **0.00638** | -0.0011 | **0.29485** | **0.6235** | **+0.0052** |
+
+| config | paired gap vs track2-base | SE | gap/SE | passes (>=0.0002 & >=2.5x) |
+|---|---|---|---|---|
+| +A3 | +0.00010 | 0.00003 | 3.1x | FAIL (gap < 0.0002) |
+| +W2 | +0.00026 | 0.00003 | 7.9x | **PASS** |
+| +A3+W2 | +0.00031 | 0.00006 | 4.9x | **PASS** |
+
+Per-seed val logloss:
+
+| seed | track2-base | +A3 | +W2 | +A3+W2 |
+|---|---|---|---|---|
+| 110 | 0.34538 | 0.34521 | 0.34519 | 0.34500 |
+| 111 | 0.34538 | 0.34539 | 0.34518 | 0.34504 |
+| 112 | 0.34528 | 0.34533 | 0.34507 | 0.34501 |
+| 113 | 0.34542 | 0.34525 | 0.34506 | 0.34500 |
+| 114 | 0.34538 | 0.34524 | 0.34497 | 0.34532 |
+| 115 | 0.34532 | 0.34515 | 0.34517 | 0.34526 |
+| 116 | 0.34541 | 0.34529 | 0.34505 | 0.34498 |
+| 117 | 0.34554 | 0.34536 | 0.34514 | 0.34484 |
+| 118 | 0.34535 | 0.34523 | 0.34518 | 0.34512 |
+| 119 | 0.34527 | 0.34533 | 0.34510 | 0.34510 |
+
+**TRACK 2 DECISION (mechanical): +W2** — both +W2 and +A3+W2 clear
+both gates; the argmin is +A3+W2 (0.34507) but its advantage over the
+simpler passing +W2 (0.34511) is 0.00004 < 0.0001, so the
+pre-registered simplicity tie-break selects **+W2**.
+
+Rookie/thin-history slice, reported as pre-registered (paired per-seed
+gaps on the 4,860-row slice; A3's thesis lives here):
+
+| comparison | rookie-ll gap | SE | gap/SE |
+|---|---|---|---|
+| +A3 vs base | +0.00043 | 0.00014 | 3.0x |
+| +W2 vs base | +0.00052 | 0.00008 | 6.6x |
+| +A3+W2 vs base | +0.00099 | 0.00013 | 7.5x |
+| +A3+W2 vs +W2 | +0.00047 | 0.00012 | 3.9x |
+
+Observations recorded (not acted on): (1) A3 behaves exactly as its
+thesis predicts — nearly all of its value concentrates in the rookie
+slice, where it adds +0.00047 at 3.9x SE ON TOP of W2, halves the base
+model's rookie overprediction (+0.0088 -> +0.0052 mean gap), and lifts
+rookie AUC 0.6169 -> 0.6235 in the stack; its OVERALL gap (+0.00010)
+is simply too small for the gate because the slice is 16% of rows.
+(2) The overall selection rule and the rookie-slice evidence point at
+different configs; the rule's answer (+W2) stands tonight, and the
++A3+W2 rookie numbers are on the record for the review.
+
+**HARD STOP #2: no `p_track2` shadow column is deployed tonight; no
+frozen-test pass for Track 1's selection was run. Both await explicit
+authorization.** Per protocol, any deployed Track 2 winner would be a
+second shadow column only (never promotion), judged by >= 3 weeks of
+live postmortem grading.
+
+### Phase 4 state at close (2026-08-05 02:15)
+
+- Production, `p_candidate` shadow, and the daily routine: UNTOUCHED
+  all night (no file under `data/models/hr_model/production/` modified;
+  predict/collect-odds/postmortem code untouched).
+- New durable assets: transactions ingester + 11-season parquet; AAA
+  statcast ingester + 578-day store (0 failures); drag ingester;
+  track1/track2 side-table builders; two-track study module; 6 new
+  boundary tests (battery 50/50).
+- Selections on the record: Track 1 **base+T+G+P2** (8.0x SE, 10/10
+  seeds); Track 2 **+W2** (7.9x SE; +A3+W2 within 0.00004 and best on
+  the rookie slice).
+- Awaiting authorization: (a) the ONE frozen-test pass for Track 1's
+  base+T+G+P2 vs production reference; (b) `p_track2` shadow
+  deployment for the Track 2 selection (and whether the rookie-slice
+  evidence justifies deploying +A3+W2 instead is explicitly flagged
+  for that review).
