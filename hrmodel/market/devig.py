@@ -39,6 +39,17 @@ Methodological choices (each deliberate, in processing order)
    n_books_no, no_best_price (best American payout on No), no_best_book,
    no_best_price_implied — kept vigged, per book, so the fade is
    measurable without assuming the Yes-side de-vig applies.
+7. **Plausibility quarantine (Phase 5C Stage C0).** A consensus built
+   from a SINGLE book with NO No-side quote was never validated by
+   cross-book agreement or an observed overround — it can be a
+   placeholder/stub price (2026-08-06: williamhill_us posted partial
+   +4000 boards for two late games; Pete Alonso joined at implied
+   0.023 vs model 0.233). ``quarantine_mask`` flags such rows when
+   their implied prob also diverges from the model's band by an
+   extreme, pre-registered margin; consumers (predict market join,
+   hybrid serving join) exclude flagged rows and surface the flag —
+   never silently joined. Multi-book rows need no check here: the
+   median consensus lies within cross-book agreement by construction.
 
 Output: ``data/interim/market/implied.parquet`` with one row per
 (batter, game_pk, snapshot).
@@ -83,6 +94,29 @@ def norm_name(s: str) -> str:
 def _initial_form(s: str) -> str:
     parts = norm_name(s).split()
     return f"{parts[0][0]} {' '.join(parts[1:])}" if len(parts) >= 2 else norm_name(s)
+
+
+# Phase 5C Stage C0 quarantine thresholds (pre-registered in
+# OVERNIGHT_REPORT Phase 5C; identical to the historical contamination
+# scan so the guard and the scan agree)
+QUAR_LOW_IMPLIED, QUAR_LOW_MODEL = 0.03, 0.10
+QUAR_HIGH_IMPLIED, QUAR_HIGH_MODEL = 0.55, 0.05
+
+
+def quarantine_mask(implied: pd.Series, p_model: pd.Series,
+                    n_books: pd.Series, has_no_side: pd.Series) -> pd.Series:
+    """True where a market row must be quarantined: single-book with no
+    No-side quote (overround never observed, no cross-book agreement)
+    AND implied prob diverging from the model's band by an extreme
+    margin (implied < 0.03 against model > 0.10, or implied > 0.55
+    against model < 0.05). NaN-safe: missing inputs never quarantine."""
+    implied = pd.to_numeric(implied, errors="coerce")
+    p_model = pd.to_numeric(p_model, errors="coerce")
+    unvalidated = (pd.to_numeric(n_books, errors="coerce").fillna(0) <= 1) \
+        & ~has_no_side.fillna(False).astype(bool)
+    extreme = (((implied < QUAR_LOW_IMPLIED) & (p_model > QUAR_LOW_MODEL))
+               | ((implied > QUAR_HIGH_IMPLIED) & (p_model < QUAR_HIGH_MODEL)))
+    return (unvalidated & extreme.fillna(False)).astype(bool)
 
 
 def american_to_prob(price: pd.Series) -> pd.Series:

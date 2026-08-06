@@ -2638,3 +2638,86 @@ era-matched independent model persists (−0.003 → −0.0004 → −0.0015).
   routine were untouched for the entire phase; the hybrid remains
   shadow + display only, with promotion out of scope per the
   pre-registered rule.
+
+## Phase 5C — opportunity decomposition (2026-08-06, authorized)
+
+Scope: (C0) odds-join integrity fix; (C1) PA-count distribution
+sub-model; (C2) starter-survival sub-model + continuous per-PA
+starter-exposure; (C3) feature group S wired with strict sub-model
+boundary discipline; (C4) pre-registered gating — 10-seed Amendment-1
+gate, then rolling-origin confirmation — with a HARD STOP before any
+production retrain regardless of outcome. Production, all shadows, and
+the hybrid artifact stay UNTOUCHED throughout; the hybrid is not
+rebuilt or retrained in this phase (C0 only quantifies contamination).
+Overnight protocol: record-before-overwrite, three-strikes-stop,
+commit per stage, everything foreground-or-logged.
+
+### Stage C0 — odds-join integrity: COMPLETE (2026-08-06)
+
+**Root cause of the Pete Alonso row (market_implied 0.023 vs model
+0.233).** NOT a name mismatch (the mapping resolved the real Pete
+Alonso in the real BAL@LAA game), NOT a wrong market line (point==0.5
+filter held), NOT a price-parse error (+4000 parsed correctly). The
+quote was REAL but was a placeholder-board stub: williamhill_us posted
+partial boards for two late West-coast games (824804 BAL@LAA: Alonso,
+Henderson, Beavers, Schanuel at +4000, Cowser +2000; 824481: Muncy,
+Serven, Butler, Williams at +2000..+4000) hours before real props
+opened. Every such row was single-book, Yes-only (no Under quote), and
+survived ONLY via the Amendment 5B-1 fallback overround — no
+cross-book agreement and no observed overround ever validated it. The
+join then consumed it silently: Alonso got market_edge +0.21 (edge
+tables) and, worse, the bogus consensus fed the hybrid's base_margin —
+stored p_hybrid 0.0075 / rank ~145 for all three affected Orioles.
+
+**Guards added (all additive; no change to consensus semantics or any
+stored artifact):**
+- `devig.quarantine_mask` — mechanical, pre-registered rule: a row is
+  quarantined iff (single book AND no No-side quote) AND (implied
+  < 0.03 against model > 0.10, OR implied > 0.55 against model
+  < 0.05) — thresholds identical to the historical scan below.
+  Documented as methodological choice #7 in devig.py. Multi-book rows
+  are exempt by design: the median consensus lies within cross-book
+  agreement by construction.
+- `predict._join_market` — quarantined rows get `market_quarantined=1`
+  (new CSV column via MARKET_COLS), market_implied/market_edge nulled
+  (market_now/move inherit the null), price columns kept visible for
+  transparency, per-row WARNING logged. Never silently joined.
+- `hybrid_predict` — the same mask (vs serving p_hr) excludes
+  quarantined rows before base_margin: treated as no-snapshot rows,
+  p_hybrid NaN, coverage count drops accordingly. The serving artifact
+  itself is untouched.
+- `daily_collect.live_today` — always-printed anomaly line: count of
+  single-book unvalidated quotes and, of those, extremes (implied
+  <0.03 or >0.55) with per-game counts. Collector-side early warning;
+  the model-aware quarantine lives at the joins.
+- Tests: new `test_market_guards.py`, 7 tests (mask unit cases + a
+  tmp-parquet integration test on `_join_market`) — battery now 61.
+
+**Verification on today's real data:** guard quarantines exactly 3/162
+live rows (Alonso implied 0.0226 vs model 0.2334; Henderson and
+Beavers 0.0226 vs 0.1662 — all +4000 single-book stubs). Today's
+predict re-run post-guard (prior board preserved at
+archive/2026-08-06T1513.csv): the 3 rows show market NaN + flag,
+p_hybrid NaN, hybrid coverage 150/198, Board 5 unchanged at the top
+(Schwarber/Harper) and no longer carrying the contaminated ranks.
+Residual risk recorded: (a) Schanuel's +4000 stub escapes because his
+model p (0.0985) sits just under the 0.10 band — accepted cost of a
+mechanical rule; (b) a placeholder board posted by TWO books in
+agreement (e.g. game 824401's whole-board longshots, median implied
+0.044, both books) is cross-book "validated" and passes — the
+collector anomaly line is the surveillance for this class.
+
+**Historical contamination scan (pre-registered thresholds, full
+hybrid training join = the full historical odds join, 299,678 rows,
+morning+closing 2023-05-03..2026-07-31):** flagged rows = **0
+(0.0000%)** — [implied<0.03 & model>0.10]: 0; [implied>0.55 &
+model<0.05]: 0. Only 2 rows in the entire archive have implied < 0.03
+at all, and both carry model p ≤ 0.0175 (genuine fringe agreement);
+only 2 rows have implied > 0.55 (Schwarber-class, model agrees).
+Season × cutoff distribution of flagged rows: empty. The archive's
+historical devig used the STRICT rule (Yes-only quotes with no
+two-sided reference discarded; the 6,612 fallback rows added by
+Amendment 5B-1 for 2026 coverage all fall inside the plausibility
+band, implied 0.0231-0.5857 with no model conflict). **Contamination
+0.0000% < 0.5% ⇒ NO hybrid rebuild flag. The placeholder-board
+pathology is a live-collector phenomenon only.**

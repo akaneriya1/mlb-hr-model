@@ -173,6 +173,20 @@ def live_today(date: str, credits: Credits,
     log.info("%s live: %d raw rows, unmatched rate %.4f", date, len(raw),
              stats["unmatched_rate"])
     out = devig(mapped, fallback_booksum=_recent_booksum())
+    # Phase 5C Stage C0 daily anomaly line (always printed): single-book
+    # quotes with no No side were never cross-validated; extreme implied
+    # values among them are the placeholder-board signature. The model-
+    # aware quarantine itself happens at the joins (predict / hybrid),
+    # which see p_hr; this line is the collector-side early warning.
+    unval = (out["n_books"] <= 1) & (out["n_books_no"].fillna(0) == 0)
+    extreme = unval & ((out["implied_prob"] < 0.03)
+                       | (out["implied_prob"] > 0.55))
+    per_game = (out.loc[extreme].groupby("game_pk").size().to_dict()
+                if extreme.any() else {})
+    log.info("%s %s anomaly line: %d/%d single-book unvalidated quotes, "
+             "%d extreme (implied <0.03 or >0.55)%s", date, snapshot,
+             int(unval.sum()), len(out), int(extreme.sum()),
+             f" — games {per_game}" if per_game else "")
     out["pulled_at"] = now
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     path = open_path(date) if snapshot == "open" else live_path(date)

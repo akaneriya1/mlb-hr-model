@@ -533,12 +533,13 @@ def _hybrid_market_join(date: str, games: pd.DataFrame) -> pd.DataFrame:
     if imp is None or imp.empty:
         return pd.DataFrame()
 
-    for c in ("book_disp", "best_p_devig", "devig_fallback", "n_books"):
+    for c in ("book_disp", "best_p_devig", "devig_fallback", "n_books",
+              "n_books_no"):
         if c not in imp.columns:
             imp[c] = np.nan
     out = imp.rename(columns={"batter_id": "batter"})[
         ["game_pk", "batter", "snapshot", "implied_prob", "n_books",
-         "book_disp", "best_p_devig", "devig_fallback"]
+         "book_disp", "best_p_devig", "devig_fallback", "n_books_no"]
         + (["pulled_at"] if "pulled_at" in imp.columns else [])].copy()
     out = out.rename(columns={"n_books": "mq_n_books",
                               "book_disp": "mq_book_disp",
@@ -623,6 +624,17 @@ def hybrid_predict(feats_df: pd.DataFrame, date: str,
     df = feats_df.merge(mk, on=["game_pk", "batter"], how="left",
                         suffixes=("", "_hyb"))
     assert len(df) == len(feats_df), "hybrid market join changed row count"
+    # Phase 5C Stage C0: quarantined quotes (single-book, no No side,
+    # extreme divergence from the serving p_indep) must not feed
+    # base_margin — treat them as no-snapshot rows (p_hybrid = NaN)
+    from hrmodel.market.devig import quarantine_mask
+    q = quarantine_mask(df["implied_prob"], df["p_hr"], df["mq_n_books"],
+                        pd.to_numeric(df["n_books_no"],
+                                      errors="coerce").fillna(0) > 0)
+    if q.any():
+        log.warning("hybrid join: %d quarantined market row(s) excluded",
+                    int(q.sum()))
+        df.loc[q, "implied_prob"] = np.nan
     ok = df["implied_prob"].notna().to_numpy()
     if ok.sum() == 0:
         return out, 0

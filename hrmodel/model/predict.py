@@ -345,7 +345,8 @@ def _climatology_fill(out: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 MARKET_COLS = ["market_implied", "market_edge", "market_best_price",
                "market_best_book", "market_n_books", "market_no_best_price",
-               "market_no_best_book", "market_snapshot"]
+               "market_no_best_book", "market_snapshot",
+               "market_quarantined"]
 
 
 def _fmt_prob(v) -> str:
@@ -417,6 +418,24 @@ def _join_market(feats_df: pd.DataFrame, date: str) -> pd.DataFrame:
         "market_best_book", "market_n_books", "market_no_best_price",
         "market_no_best_book", "market_snapshot"]]
     feats_df = feats_df.merge(m, on=["game_pk", "batter"], how="left")
+    # Phase 5C Stage C0 plausibility quarantine: single-book unvalidated
+    # quotes diverging extremely from the model band (placeholder board
+    # stubs) are flagged and their implied/edge nulled — the quote's
+    # price columns stay visible for transparency, but nothing downstream
+    # (edge boards, market_now/move, p_hybrid) ever consumes them.
+    from hrmodel.market.devig import quarantine_mask
+    q = quarantine_mask(feats_df["market_implied"], feats_df["p_hr"],
+                        feats_df["market_n_books"],
+                        feats_df["market_no_best_price"].notna())
+    feats_df["market_quarantined"] = q.astype(int)
+    if q.any():
+        for _, r in feats_df.loc[q].iterrows():
+            log.warning("market row QUARANTINED: %s (game %s) implied "
+                        "%.4f vs model %.4f, %s book(s), no No side",
+                        r.get("batter_name", r["batter"]), r["game_pk"],
+                        r["market_implied"], r["p_hr"],
+                        int(r["market_n_books"]))
+        feats_df.loc[q, ["market_implied"]] = np.nan
     # edge vs the DE-VIGGED CONSENSUS (median across books, devig.py) —
     # never vs best price; best_price/best_book stay separate execution
     # columns (the payout you can actually get, vig included)
