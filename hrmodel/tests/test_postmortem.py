@@ -196,5 +196,7 @@ def test_lines_tolerate_missing_drift():
            "deciles": {"observed": [0] * N_DECILES,
                        "expected": [0.1] * N_DECILES}}
     assert any("market" in ln for ln in _day_lines(day))
-    assert any("main" in ln for ln in _cumulative([day]))
+    # the blended board renders as "board2" since the Phase 5A
+    # objective-separated boards (same table, renamed)
+    assert any("board2" in ln for ln in _cumulative([day]))
     assert any("market" in ln for ln in _cumulative([day]))

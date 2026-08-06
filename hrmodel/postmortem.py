@@ -82,6 +82,20 @@ DRIFT_FLAT_EPS_PP = 0.005
 MODEL_COLS = ("p_hr", "p_candidate", "p_prev", "p_track2")
 ROOKIE_BBE = 200.0
 TRACK2_MIN_GRADED_DAYS = 21   # >= 3 weeks before promotion discussion
+# Amended p_track2 promotion rule (Phase 5A Stage 1, pre-registered
+# 2026-08-05): (a) >= 21 graded days AND >= 250 rookie rows AND >= 25
+# rookie HR observed; (b) rookie log-loss delta favorable with day-block
+# bootstrap 95% CI excluding zero; (c) overall delta not unfavorable
+# beyond +0.0005. (a) unmet at day 21 extends the clock; (b)
+# inconclusive at day 35 defers to the next scheduled research review.
+TRACK2_MIN_ROOKIE_ROWS = 250
+TRACK2_MIN_ROOKIE_HR = 25
+TRACK2_OVERALL_SLACK = 0.0005
+BOARD1_SIZE = 25              # MAX HIT-RATE board (pure p_hr top 25)
+# fixed probability-bin edges for cutoff reliability (sums aggregate
+# exactly across days)
+RELIABILITY_BINS = (0.0, 0.05, 0.10, 0.15, 0.20, 1.0)
+N_BOOT = 2000                 # day-block bootstrap resamples (seed 42)
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +259,32 @@ def market_drift(board: pd.DataFrame, market: pd.DataFrame,
     }
 
 
+def _cutoff_bucket(mtime_utc: pd.Timestamp, slate_date: str) -> str:
+    """Board-cutoff bucket from the archive timestamp (US/Eastern):
+    night-before (archived on an earlier ET date), morning (< 13:00 ET),
+    afternoon (>= 13:00 ET, includes evening re-runs before night
+    games)."""
+    et = mtime_utc.tz_convert("America/New_York")
+    if et.date().isoformat() < slate_date:
+        return "night-before"
+    return "morning" if et.hour < 13 else "afternoon"
+
+
+def _add_slice(agg: dict, part: dict) -> None:
+    """Accumulate one _slice_stats dict into another (bins aligned by
+    construction — fixed edges)."""
+    for f in ("n", "hits", "sum_ll", "sum_brier"):
+        agg[f] = agg.get(f, 0) + part[f]
+    agg["expected"] = round(agg.get("expected", 0.0) + part["expected"], 2)
+    if "bins" in part:
+        bins = agg.setdefault("bins", [{"n": 0, "sum_p": 0.0, "hits": 0}
+                                       for _ in part["bins"]])
+        for a, b in zip(bins, part["bins"]):
+            a["n"] += b["n"]
+            a["sum_p"] += b["sum_p"]
+            a["hits"] += b["hits"]
+
+
 def _wilson_ci(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     if n == 0:
         return (float("nan"), float("nan"))
@@ -284,6 +324,15 @@ def reconstruct_tables(board: pd.DataFrame,
         pm = np.clip(b["p_hr"], 0.005, 0.6)
         b["score"] = np.log(pm / (1 - pm)) + lam * b["lift"]
     main_idx = b["score"].nlargest(MAIN_BOARD_SIZE).index
+
+    # Board 1 (MAX HIT-RATE, Phase 5A): the archived rank_hit records the
+    # board exactly as it stood; older archives fall back to the p_hr
+    # rank computed above (identical construction)
+    if "rank_hit" in b.columns and b["rank_hit"].notna().any():
+        b["board1"] = (pd.to_numeric(b["rank_hit"], errors="coerce")
+                       <= BOARD1_SIZE)
+    else:
+        b["board1"] = b["rank"] <= BOARD1_SIZE
 
     base_cut = float(b["p_baseline"].quantile(radar_baseline_pctile / 100.0))
     radar_mask = ((b["p_baseline"] <= base_cut)
@@ -341,13 +390,54 @@ def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
     homerers.sort(key=lambda h: h["rank"])
 
     hit_rows = {name_to_row[_norm_name(h["name"])] for h in homerers}
+    # row index -> HR count (multi-HR games credit every homer)
+    row_hr = {name_to_row[_norm_name(h["name"])]: h["n_hr"] for h in homerers}
     main_rows = scope.index[scope["tables"].str.contains("main")]
     radar_rows = scope.index[scope["tables"].str.contains("radar")]
+    board1_rows = scope.index[scope["board1"]]
     obs = [0] * N_DECILES
     for h in homerers:
         obs[h["decile"] - 1] += 1
     exp = [round(float(scope.loc[scope["decile"] == d + 1, "p_hr"].sum()), 2)
            for d in range(N_DECILES)]
+
+    def _table_stats(rows) -> dict:
+        return {"hits": int(len(set(rows) & hit_rows)),
+                "expected": round(float(scope.loc[rows, "p_hr"].sum()), 2),
+                "n_rows": int(len(rows)),
+                "captured_hr": int(sum(row_hr.get(i, 0) for i in rows))}
+
+    # per-row p_hr scoring helpers for the lineup / cutoff slices
+    y_all = scope.index.isin(hit_rows).astype(float)
+    p_all = pd.to_numeric(scope["p_hr"], errors="coerce").to_numpy(float)
+
+    def _slice_stats(mask: np.ndarray) -> dict:
+        m = mask & np.isfinite(p_all)
+        pc = np.clip(p_all[m], 1e-6, 1 - 1e-6)
+        yv = y_all[m]
+        bins = []
+        bi = np.digitize(pc, RELIABILITY_BINS[1:-1])
+        for k in range(len(RELIABILITY_BINS) - 1):
+            sel = bi == k
+            bins.append({"n": int(sel.sum()),
+                         "sum_p": float(pc[sel].sum()),
+                         "hits": int(yv[sel].sum())})
+        return {"n": int(m.sum()), "hits": int(yv.sum()),
+                "expected": round(float(pc.sum()), 2),
+                "sum_ll": float(-(yv * np.log(pc)
+                                  + (1 - yv) * np.log(1 - pc)).sum()),
+                "sum_brier": float(((pc - yv) ** 2).sum()),
+                "bins": bins}
+
+    all_stats = _slice_stats(np.ones(len(scope), dtype=bool))
+    lineup = None
+    if "lineup_projected" in scope.columns:
+        proj = (pd.to_numeric(scope["lineup_projected"], errors="coerce")
+                .fillna(0).astype(bool)
+                | scope["lineup_projected"].astype(str)
+                .str.lower().eq("true")).to_numpy()
+        lineup = {"confirmed": _slice_stats(~proj),
+                  "projected": _slice_stats(proj)}
 
     # Multi-model arbiter (Phase 4 Part 3, 2026-08-05): score every
     # prediction column present on this board over the SAME scope rows
@@ -371,6 +461,26 @@ def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
             "sum_ll": float(-(yv * np.log(pc)
                               + (1 - yv) * np.log(1 - pc)).sum()),
             "sum_brier": float(((pc - yv) ** 2).sum())}
+
+    # PAIRED shadow-vs-p_hr deltas (Phase 5A): rows where both columns
+    # are finite, so cumulative deltas and their day-block bootstrap CIs
+    # are apples-to-apples
+    model_deltas = {}
+    for col in MODEL_COLS[1:]:
+        if col not in scope.columns:
+            continue
+        p_s = pd.to_numeric(scope[col], errors="coerce").to_numpy(float)
+        m = np.isfinite(p_s) & np.isfinite(p_all)
+        if m.sum() == 0:
+            continue
+        ps = np.clip(p_s[m], 1e-6, 1 - 1e-6)
+        ph = np.clip(p_all[m], 1e-6, 1 - 1e-6)
+        yv = y_all[m]
+        ll = lambda p: -(yv * np.log(p) + (1 - yv) * np.log(1 - p))
+        model_deltas[col] = {
+            "n": int(m.sum()),
+            "d_sum_ll": float((ll(ps) - ll(ph)).sum()),
+            "d_sum_brier": float(((ps - yv) ** 2 - (ph - yv) ** 2).sum())}
     # rookie slice (< ROOKIE_BBE career BBE): p_track2 vs p_hr — the
     # live question for the +A3+W2 shadow
     rookie = None
@@ -389,19 +499,31 @@ def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
                 rookie[f"sum_brier_{tag}"] = float(((pc - yv) ** 2).sum())
                 rookie[f"expected_{tag}"] = round(float(pc.sum()), 2)
 
+    main_stats = _table_stats(main_rows)
+    radar_stats = _table_stats(radar_rows)
     return {
         "n_board": int(len(b)),
         "homerers": homerers,
         "off_board": off_board,
-        "main": {"hits": int(len(set(main_rows) & hit_rows)),
-                 "expected": round(float(scope.loc[main_rows, "p_hr"].sum()), 2),
-                 "n_rows": int(len(main_rows))},
-        "radar": {"hits": int(len(set(radar_rows) & hit_rows)),
-                  "expected": round(float(scope.loc[radar_rows, "p_hr"].sum()), 2),
-                  "n_rows": int(len(radar_rows))},
+        "main": {"hits": main_stats["hits"], "expected": main_stats["expected"],
+                 "n_rows": main_stats["n_rows"],
+                 "captured_hr": main_stats["captured_hr"]},
+        "board1": _table_stats(board1_rows),
+        "radar": {"hits": radar_stats["hits"],
+                  "expected": radar_stats["expected"],
+                  "n_rows": radar_stats["n_rows"],
+                  "captured_hr": radar_stats["captured_hr"]},
         "deciles": {"observed": obs, "expected": exp},
         "models": models,
+        "model_deltas": model_deltas,
+        "all_rows": all_stats,
+        "lineup": lineup,
         "rookie": rookie,
+        # non-serialized: the day grader pops this for the day-level
+        # top-K union ranking, then discards it
+        "_scope": pd.DataFrame({
+            "p_hr": p_all, "hit": y_all,
+            "n_hr": [row_hr.get(i, 0) for i in scope.index]}),
     }
 
 
@@ -460,29 +582,37 @@ def _grade_day(date: str, files: list[Path],
 
     day = {"date": date, "boards": {}, "n_board": 0,
            "homerers": [], "off_board": [],
-           "main": {"hits": 0, "expected": 0.0, "n_rows": 0},
-           "radar": {"hits": 0, "expected": 0.0, "n_rows": 0},
+           "main": {"hits": 0, "expected": 0.0, "n_rows": 0,
+                    "captured_hr": 0},
+           "board1": {"hits": 0, "expected": 0.0, "n_rows": 0,
+                      "captured_hr": 0},
+           "radar": {"hits": 0, "expected": 0.0, "n_rows": 0,
+                     "captured_hr": 0},
            "deciles": {"observed": [0] * N_DECILES,
                        "expected": [0.0] * N_DECILES},
-           "models": {}, "rookie": None,
+           "models": {}, "model_deltas": {}, "rookie": None,
+           "lineup": {}, "cutoffs": {},
            "first_pitch_utc": f"{first_pitch:%Y-%m-%d %H:%M}Z"}
     board_frames: dict[Path, pd.DataFrame] = {}
+    scope_frames: list[pd.DataFrame] = []
     for bp in sorted(per_board, key=_mtime_utc):
         spec = per_board[bp]
         bf = pd.read_csv(bp)
         board_frames[bp] = bf
         part = grade_board(bf, spec["hr"], id2name, teams=spec["teams"],
                            board_name=bp.name)
+        scope_frames.append(part.pop("_scope"))
         n_games = sum(1 for k, b in matchup_board.items() if b == bp)
+        bucket = _cutoff_bucket(_mtime_utc(bp), date)
         day["boards"][bp.name] = {
             "archived_utc": f"{_mtime_utc(bp):%Y-%m-%d %H:%M}Z",
-            "n_matchups": n_games}
+            "n_matchups": n_games, "cutoff": bucket}
         day["n_board"] = max(day["n_board"], part["n_board"])
         day["homerers"] += part["homerers"]
         day["off_board"] += part["off_board"]
-        for key in ("main", "radar"):
-            for f in ("hits", "n_rows"):
-                day[key][f] += part[key][f]
+        for key in ("main", "board1", "radar"):
+            for f in ("hits", "n_rows", "captured_hr"):
+                day[key][f] += part[key].get(f, 0)
             day[key]["expected"] = round(
                 day[key]["expected"] + part[key]["expected"], 2)
         day["deciles"]["observed"] = [
@@ -498,12 +628,41 @@ def _grade_day(date: str, files: list[Path],
             for f in agg:
                 agg[f] += ms[f]
             agg["expected"] = round(agg["expected"], 2)
+        for col, ds in part.get("model_deltas", {}).items():
+            agg = day["model_deltas"].setdefault(
+                col, {"n": 0, "d_sum_ll": 0.0, "d_sum_brier": 0.0})
+            for f in agg:
+                agg[f] += ds[f]
+        # lineup-confirmed vs projected slice (p_hr scoring)
+        if part.get("lineup"):
+            for sl, st in part["lineup"].items():
+                _add_slice(day["lineup"].setdefault(sl, {}), st)
+        # board-cutoff slice (from archive timestamps) + reliability bins
+        _add_slice(day["cutoffs"].setdefault(bucket, {}), part["all_rows"])
         if part.get("rookie"):
             rk = day["rookie"] or {k: 0 for k in part["rookie"]}
             for f, v in part["rookie"].items():
                 rk[f] = rk.get(f, 0) + v
             day["rookie"] = rk
     day["homerers"].sort(key=lambda h: h["rank"])
+
+    # day-level top-K metrics over the union of graded scopes (each row
+    # graded against its own game's outcome; scopes are team-disjoint)
+    union = pd.concat(scope_frames, ignore_index=True)
+    union = union[np.isfinite(union["p_hr"])]
+    union = union.sort_values("p_hr", ascending=False).reset_index(drop=True)
+    n_persons = len(day["homerers"]) + len(day["off_board"])
+    topk = {"n_scope": int(len(union)), "n_homerers": int(n_persons)}
+    for k in (5, 10, 20):
+        top = union.head(k)
+        topk[f"prec{k}"] = round(float(top["hit"].sum()) / max(k, 1), 4)
+    top10 = union.head(10)
+    topk["hits10"] = int(top10["hit"].sum())
+    topk["exp10"] = round(float(top10["p_hr"].sum()), 3)
+    topk["captured_hr10"] = int(top10["n_hr"].sum())
+    topk["recall10"] = (round(float(top10["hit"].sum()) / n_persons, 4)
+                        if n_persons else None)
+    day["topk"] = topk
     n_ungraded_games = sum(
         1 for pk, k in game2matchup.items() if matchup_board[k] is None)
     day["ungraded"] = {"n_games": n_ungraded_games,
@@ -577,16 +736,34 @@ def _day_lines(day: dict) -> list[str]:
                      f"every archived board{who}")
     mn, rad, dec = day["main"], day["radar"], day["deciles"]
     lc = day.get("late_coverage") or {}
+    b1 = day.get("board1")
+    if b1 and b1.get("n_rows"):
+        lines.append(
+            f"  board1 : {b1['hits']} hit(s) vs {b1['expected']:.2f} "
+            f"expected (MAX HIT-RATE board, top-{BOARD1_SIZE} p_hr; "
+            f"{b1['captured_hr']} HR captured incl. multi; "
+            f"{b1['n_rows']} rows in scope)")
     lines += [
-        f"  main   : {mn['hits']} hit(s) vs {mn['expected']:.2f} expected "
-        f"(blended board, sum of its rows' p_hr; {mn['n_rows']} rows in "
-        f"scope)",
+        f"  board2 : {mn['hits']} hit(s) vs {mn['expected']:.2f} expected "
+        f"(DISCOVERY blended board"
+        + (f"; {mn['captured_hr']} HR captured" if "captured_hr" in mn
+           else "")
+        + f"; {mn['n_rows']} rows in scope)",
         f"  radar  : {rad['hits']} hit(s) vs {rad['expected']:.2f} expected "
         f"({rad['n_rows']} rows in scope)",
         "  deciles (1=highest-p_hr tenth):",
         "    obs " + " ".join(f"{o:>5d}" for o in dec["observed"]),
         "    exp " + " ".join(f"{e:>5.2f}" for e in dec["expected"]),
     ]
+    tk = day.get("topk")
+    if tk:
+        lines.append(
+            f"  top-K  : prec@5 {tk['prec5']:.2f} @10 {tk['prec10']:.2f} "
+            f"@20 {tk['prec20']:.2f} | recall@10 "
+            + (f"{tk['recall10']:.2f}" if tk.get("recall10") is not None
+               else "—")
+            + f" | top-10 expected {tk['exp10']:.2f} vs observed "
+            f"{tk['hits10']} ({tk['captured_hr10']} HR incl. multi)")
     if lc:
         lines.append(
             f"  late-coverage: {lc['n_late']} of {lc['n_graded']} graded "
@@ -634,6 +811,21 @@ def _drift_day_line(drift: dict, label: str, ref: str) -> str:
         + (f" [devig: {drift['devig']}]" if drift.get("devig") else ""))
 
 
+def _day_boot_ci(nums: list[float], dens: list[float],
+                 n_boot: int = N_BOOT) -> tuple[float, float, float]:
+    """Ratio-of-sums estimate sum(nums)/sum(dens) with a day-block
+    bootstrap 95% CI (resample days with replacement, seed 42)."""
+    nums, dens = np.asarray(nums, float), np.asarray(dens, float)
+    est = float(nums.sum() / dens.sum())
+    if len(nums) < 2:
+        return est, float("nan"), float("nan")
+    rng = np.random.default_rng(42)
+    idx = rng.integers(0, len(nums), size=(n_boot, len(nums)))
+    stats = nums[idx].sum(axis=1) / np.maximum(dens[idx].sum(axis=1), 1e-9)
+    return est, float(np.quantile(stats, 0.025)), \
+        float(np.quantile(stats, 0.975))
+
+
 def _cumulative(days: list[dict]) -> list[str]:
     if not days:
         return ["CUMULATIVE: no graded days yet"]
@@ -650,13 +842,41 @@ def _cumulative(days: list[dict]) -> list[str]:
     lcs = [d["late_coverage"] for d in days if d.get("late_coverage")]
     lines = [
         f"CUMULATIVE over {len(days)} graded day(s), {n_hr} homerers "
-        f"({n_off} off-board):",
-        f"  main   : {mnh} hit(s) vs {mne:.2f} expected (blended board)",
+        f"({n_off} off-board):"]
+    b1days = [d for d in days if d.get("board1", {}).get("n_rows")]
+    if b1days:
+        b1h = sum(d["board1"]["hits"] for d in b1days)
+        b1e = sum(d["board1"]["expected"] for d in b1days)
+        b1c = sum(d["board1"].get("captured_hr", 0) for d in b1days)
+        lines.append(
+            f"  board1 : {b1h} hit(s) vs {b1e:.2f} expected (MAX HIT-RATE "
+            f"board, {len(b1days)} day(s); {b1c} HR captured incl. multi)")
+    mnc = sum(d["main"].get("captured_hr", 0) for d in days
+              if "captured_hr" in d["main"])
+    lines += [
+        f"  board2 : {mnh} hit(s) vs {mne:.2f} expected (DISCOVERY "
+        f"blended board; {mnc} HR captured on days recording it)",
         f"  radar  : {radh} hit(s) vs {rade:.2f} expected",
         "  deciles (1=highest-p_hr tenth):",
         "    obs " + " ".join(f"{o:>5d}" for o in obs),
         "    exp " + " ".join(f"{e:>5.2f}" for e in exp),
     ]
+    tkdays = [d for d in days if d.get("topk")]
+    if tkdays:
+        mean = lambda f: float(np.mean([d["topk"][f] for d in tkdays]))
+        rec = [d["topk"]["recall10"] for d in tkdays
+               if d["topk"].get("recall10") is not None]
+        exp10 = sum(d["topk"]["exp10"] for d in tkdays)
+        obs10 = sum(d["topk"]["hits10"] for d in tkdays)
+        cap10 = sum(d["topk"]["captured_hr10"] for d in tkdays)
+        lines.append(
+            f"  top-K  : mean prec@5 {mean('prec5'):.3f} @10 "
+            f"{mean('prec10'):.3f} @20 {mean('prec20'):.3f} | mean "
+            f"recall@10 "
+            + (f"{float(np.mean(rec)):.3f}" if rec else "—")
+            + f" | running top-10 expected {exp10:.1f} vs observed "
+            f"{obs10} ({cap10} HR incl. multi) over {len(tkdays)} day(s)")
+    lines += _lineup_cutoff_lines(days)
     if lcs:
         lines.append(f"  late-coverage: {sum(l['n_late'] for l in lcs)} of "
                      f"{sum(l['n_graded'] for l in lcs)} graded homerers "
@@ -668,6 +888,54 @@ def _cumulative(days: list[dict]) -> list[str]:
         [d["drift_open"] for d in days if d.get("drift_open")],
         "open→cl", "open")
     lines += _model_arbiter_lines(days)
+    return lines
+
+
+def _lineup_cutoff_lines(days: list[dict]) -> list[str]:
+    """Cumulative p_hr scoring sliced by lineup-confirmed vs projected
+    and by board-cutoff bucket (from archive timestamps), with per-cutoff
+    reliability by fixed probability bin (Phase 5A)."""
+    lines: list[str] = []
+    # lineup slice
+    agg: dict[str, dict] = {}
+    for d in days:
+        for sl, st in (d.get("lineup") or {}).items():
+            _add_slice(agg.setdefault(sl, {}), st)
+    parts = []
+    for sl in ("confirmed", "projected"):
+        a = agg.get(sl)
+        if a and a.get("n"):
+            parts.append(
+                f"{sl} n={a['n']} ll {a['sum_ll'] / a['n']:.5f} "
+                f"({a['hits']} HR vs {a['expected']:.1f} exp)")
+    if parts:
+        lines.append("  lineup : " + " | ".join(parts))
+    # cutoff slice + reliability
+    cagg: dict[str, dict] = {}
+    cdays: dict[str, int] = {}
+    for d in days:
+        for bucket, st in (d.get("cutoffs") or {}).items():
+            _add_slice(cagg.setdefault(bucket, {}), st)
+            cdays[bucket] = cdays.get(bucket, 0) + 1
+    for bucket in ("night-before", "morning", "afternoon"):
+        a = cagg.get(bucket)
+        if not a or not a.get("n"):
+            continue
+        lines.append(
+            f"  cutoff : {bucket:<12} {cdays[bucket]} day(s), n={a['n']} — "
+            f"ll {a['sum_ll'] / a['n']:.5f}, Brier "
+            f"{a['sum_brier'] / a['n']:.5f}, {a['hits']} HR vs "
+            f"{a['expected']:.1f} expected")
+        cells = []
+        for k, b in enumerate(a.get("bins", [])):
+            if b["n"] == 0:
+                continue
+            lo, hi = RELIABILITY_BINS[k], RELIABILITY_BINS[k + 1]
+            cells.append(f"[{lo:.2f}-{hi:.2f}) pred "
+                         f"{b['sum_p'] / b['n']:.3f} obs "
+                         f"{b['hits'] / b['n']:.3f} n={b['n']}")
+        if cells:
+            lines.append("           reliability: " + "; ".join(cells))
     return lines
 
 
@@ -697,24 +965,75 @@ def _model_arbiter_lines(days: list[dict]) -> list[str]:
             f"log loss {a['sum_ll'] / a['n']:.5f}, Brier "
             f"{a['sum_brier'] / a['n']:.5f}, {a['hits']} HR vs "
             f"{a['expected']:.1f} expected")
+    # paired shadow-vs-p_hr deltas with day-block bootstrap 95% CIs
+    # (Phase 5A; only days that stored paired deltas contribute)
+    for col in MODEL_COLS[1:]:
+        rows = [(d["model_deltas"][col]["d_sum_ll"],
+                 d["model_deltas"][col]["n"])
+                for d in days if col in (d.get("model_deltas") or {})]
+        if not rows:
+            continue
+        est, lo, hi = _day_boot_ci([r[0] for r in rows],
+                                   [r[1] for r in rows])
+        ci = (f" [95% CI {lo:+.5f}, {hi:+.5f}]"
+              if not np.isnan(lo) else " [CI needs >= 2 days]")
+        lines.append(
+            f"    Δll {col:<11} vs p_hr (paired, {len(rows)} day(s), "
+            f"{sum(r[1] for r in rows)} rows): {est:+.5f}{ci}")
+
     rks = [d["rookie"] for d in days if d.get("rookie")]
+    rookie_delta = None
+    n_rookie = hits_rookie = 0
     if rks:
-        n = sum(r["n"] for r in rks)
-        hits = sum(r["hits"] for r in rks)
-        ll_t2 = sum(r["sum_ll_p_track2"] for r in rks) / n
-        ll_hr = sum(r["sum_ll_p_hr"] for r in rks) / n
+        n_rookie = sum(r["n"] for r in rks)
+        hits_rookie = sum(r["hits"] for r in rks)
+        ll_t2 = sum(r["sum_ll_p_track2"] for r in rks) / n_rookie
+        ll_hr = sum(r["sum_ll_p_hr"] for r in rks) / n_rookie
         exp_t2 = sum(r.get("expected_p_track2", 0.0) for r in rks)
         exp_hr = sum(r.get("expected_p_hr", 0.0) for r in rks)
+        rookie_delta = _day_boot_ci(
+            [r["sum_ll_p_track2"] - r["sum_ll_p_hr"] for r in rks],
+            [r["n"] for r in rks])
+        ci = (f" [95% CI {rookie_delta[1]:+.5f}, {rookie_delta[2]:+.5f}]"
+              if not np.isnan(rookie_delta[1]) else " [CI needs >= 2 days]")
         lines.append(
-            f"    rookie slice (<{ROOKIE_BBE:.0f} BBE): {n} rows, {hits} HR"
-            f" — ll p_track2 {ll_t2:.5f} vs p_hr {ll_hr:.5f} "
-            f"(Δ {ll_t2 - ll_hr:+.5f}); expected p_track2 {exp_t2:.1f} / "
-            f"p_hr {exp_hr:.1f}")
+            f"    rookie slice (<{ROOKIE_BBE:.0f} BBE): {n_rookie} rows, "
+            f"{hits_rookie} HR — ll p_track2 {ll_t2:.5f} vs p_hr "
+            f"{ll_hr:.5f} (Δ {ll_t2 - ll_hr:+.5f}{ci}); expected "
+            f"p_track2 {exp_t2:.1f} / p_hr {exp_hr:.1f}")
+
+    # amended promotion clock (Phase 5A Stage 1, pre-registered): gates
+    # (a) days/rows/HR thresholds, (b) rookie delta CI excludes zero in
+    # p_track2's favor, (c) overall paired delta within slack
     n_t2_days = agg.get("p_track2", {}).get("days", 0)
+    gate_a = (f"(a) days {n_t2_days}/{TRACK2_MIN_GRADED_DAYS}, rookie "
+              f"rows {n_rookie}/{TRACK2_MIN_ROOKIE_ROWS}, rookie HR "
+              f"{hits_rookie}/{TRACK2_MIN_ROOKIE_HR}")
+    if rookie_delta and not np.isnan(rookie_delta[1]):
+        favorable = rookie_delta[2] < 0
+        gate_b = (f"(b) rookie Δll {rookie_delta[0]:+.5f} "
+                  f"[{rookie_delta[1]:+.5f}, {rookie_delta[2]:+.5f}] — "
+                  + ("FAVORABLE, CI excludes 0" if favorable
+                     else "not yet conclusive"))
+    else:
+        gate_b = "(b) rookie Δll CI: insufficient days"
+    t2_rows = [(d["model_deltas"]["p_track2"]["d_sum_ll"],
+                d["model_deltas"]["p_track2"]["n"])
+               for d in days if "p_track2" in (d.get("model_deltas") or {})]
+    if t2_rows:
+        overall = sum(r[0] for r in t2_rows) / sum(r[1] for r in t2_rows)
+        gate_c = (f"(c) overall Δll {overall:+.5f} vs slack "
+                  f"+{TRACK2_OVERALL_SLACK} — "
+                  + ("OK" if overall <= TRACK2_OVERALL_SLACK
+                     else "UNFAVORABLE"))
+    else:
+        gate_c = "(c) overall Δll: no paired days yet"
     lines.append(
-        f"    p_track2 promotion clock: {n_t2_days}/"
-        f"{TRACK2_MIN_GRADED_DAYS} graded days accumulated (>= 3 weeks "
-        f"required before any promotion discussion)")
+        f"    p_track2 promotion clock (amended rule, Phase 5A): "
+        f"{gate_a}; {gate_b}; {gate_c}. Promotion requires ALL of "
+        f"(a)+(b)+(c); (a) unmet at day {TRACK2_MIN_GRADED_DAYS} extends "
+        f"the clock; (b) inconclusive at day 35 defers to the next "
+        f"scheduled research review.")
     return lines
 
 
@@ -756,10 +1075,18 @@ def _write_md(days: list[dict]) -> None:
              "pitch (doubleheader pairs use the earlier game's board), so an "
              "afternoon run covers night games while early games stay graded "
              "against the morning board. Games older than every archived "
-             "board are reported ungraded. Membership: blended main board = "
-             "top 25 by score = logit(p_model) + 0.75*lift; radar unchanged. "
-             "The late-coverage line counts graded homerers absent from the "
-             "day's earliest board._",
+             "board are reported ungraded. Membership (Phase 5A): board1 = "
+             "MAX HIT-RATE top 25 by p_hr (archived rank_hit when present); "
+             "board2 = DISCOVERY top 25 by score = logit(p_model) + "
+             "0.75*lift; radar unchanged. Boards are graded separately; "
+             "top-K precision/recall and expected-vs-observed@10 run over "
+             "the day's graded-scope union; cumulative metrics are sliced "
+             "by lineup-confirmed vs projected and by board-cutoff bucket "
+             "(night-before / morning / afternoon, from archive "
+             "timestamps) with per-cutoff reliability; paired shadow "
+             "deltas carry day-block bootstrap 95% CIs. The late-coverage "
+             "line counts graded homerers absent from the day's earliest "
+             "board._",
              "", "## Cumulative", "", "```"]
     lines += _cumulative(days) + ["```", ""]
     for d in sorted(days, key=lambda d: d["date"], reverse=True):
@@ -774,13 +1101,18 @@ def _write_md(days: list[dict]) -> None:
 def run(date: str | None = None) -> None:
     state = json.loads(STATE_PATH.read_text()) if STATE_PATH.exists() \
         else {"days": {}}
-    # one-time schema migration (2026-08-04): days graded before the
-    # per-game board rule / blended main board lack the "boards" key —
-    # re-grade them under the current rules
-    stale = [d for d, day in state["days"].items() if "boards" not in day]
+    # one-time schema migrations: days graded before the per-game board
+    # rule (2026-08-04) or before the Phase 5A metric expansion
+    # (2026-08-05: board1/topk/lineup/cutoff/model_deltas) are re-graded
+    # under the current schema — grading is deterministic and read-only,
+    # so this only ADDS metrics; the same boards and outcomes produce the
+    # same numbers for every pre-existing field
+    stale = [d for d, day in state["days"].items()
+             if "boards" not in day or "board1" not in day]
     for d in stale:
-        print(f"{d}: re-grading (stored grade predates the per-game "
-              f"board / blended main-board rules)")
+        print(f"{d}: re-grading (stored grade predates the current "
+              f"schema; deterministic re-grade, pre-existing fields "
+              f"unchanged)")
         del state["days"][d]
     boards = archive_boards()
     targets = {date: boards.get(date, [])} if date else boards

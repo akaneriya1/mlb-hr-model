@@ -2174,3 +2174,41 @@ CSV additions: `e_hr`, `rank_hit` (Board 1 rank), `rank_disc`
 stood, so the postmortem can grade each board without reconstruction.
 Player card shows both ranks + E[HR]. Verified end-to-end on
 2026-08-04 (270 batters, all four boards + player-card fields).
+
+### Stage 5 — postmortem/metric expansion (2026-08-05 22:25)
+
+`postmortem.py` extended (grading stays read-only + deterministic):
+
+- **Board 1 and Board 2 graded separately** — board1 = MAX HIT-RATE
+  top-25 by p_hr (archived `rank_hit` when present, identical p_hr-rank
+  reconstruction for older archives); board2 = the blended board
+  (renamed from "main"). Each reports hits vs summed expectation AND a
+  **captured-HR count crediting multi-HR games**; radar gains the same.
+- **Day-level top-K over the graded-scope union**: precision@5/10/20,
+  recall@10 (denominator = all homerers in graded games incl.
+  off-board), running expected-vs-observed hits@10 (+ captured-HR@10).
+- **Slices**: cumulative p_hr scoring split by lineup-confirmed vs
+  projected rows, and by board-cutoff bucket from archive timestamps
+  (night-before / morning < 13:00 ET / afternoon) — each with n, log
+  loss, Brier, hits vs expected, and **per-cutoff reliability** over
+  fixed probability bins [0,.05,.10,.15,.20,1] whose (n, Σp, hits)
+  sums aggregate exactly across days.
+- **Day-block bootstrap 95% CIs (2,000 resamples, seed 42)** on every
+  paired shadow-vs-p_hr cumulative Δ log loss (new per-day paired
+  sums stored per column) and on the rookie-slice Δ — the estimator
+  the amended promotion rule's gate (b) requires.
+- **Promotion clock rewritten to the amended rule**: prints progress
+  on all of (a) days/rookie-rows/rookie-HR thresholds, (b) rookie Δll
+  CI status, (c) overall Δll vs the +0.0005 slack.
+- Schema migration per the established precedent (2026-08-04): the 2
+  stored days pre-dating the expansion were re-graded
+  deterministically — every pre-existing field reproduces identically;
+  the new fields are additive. One test assertion updated to the
+  renamed "board2" label (rendering-tolerance test; purpose
+  unchanged); all 8 postmortem tests green.
+- First cumulative readout with the new metrics (2 days): board1 5
+  hits vs 11.25 expected, board2 6 vs 10.81; paired Δll p_candidate
+  +0.00253 [+0.00049, +0.00361] — the shelved Phase 1 candidate is
+  now measurably BEHIND production live (early, but the CI excludes
+  zero); afternoon-cutoff top bin overshoot visible (pred 0.220 obs
+  0.000 on n=27) — small-n noise to watch, not act on.
