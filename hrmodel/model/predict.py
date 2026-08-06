@@ -499,9 +499,12 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
         f"\n===== {r['batter_name']} — {r['team']} vs {r['opponent']}, "
         f"{date} (model: {subdir}) ====={callup}",
         f"career       : {f(career, '.0f')} PA at prediction time",
-        f"p_model      : {f(r['p_hr'])}   (shadows: p_candidate "
+        f"p_model      : {f(r['p_hr'])}   E[HR] {f(r.get('e_hr'))}   "
+        f"(shadows: p_candidate "
         f"{f(r['p_candidate'])} | p_prev {f(r.get('p_prev'))} | p_track2 "
         f"{f(r.get('p_track2'))})",
+        f"board ranks  : hit-rate board #{f(r.get('rank_hit'), '.0f')} | "
+        f"discovery board #{f(r.get('rank_disc'), '.0f')}",
         f"p_baseline   : {f(r['p_baseline'])}   vs_norm {f(r['vs_norm'], '+.2f')} pp"
         f"   day_pctile {f(r['day_pctile'], '.1f')}",
         f"lineup       : slot {f(r['lineup_slot'], '.0f')}"
@@ -536,6 +539,20 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
 
 
 BLEND_LAMBDA_DEFAULT = 0.75
+# λ=0.75 re-confirmed as the Discovery Board default by the Phase 5A λ
+# study (pre-registered rule: largest λ with pooled top-10 hit-rate cost
+# vs λ=0 <= 0.010; measured cost 0.0073 [0.0029, 0.0119] —
+# data/reports/lambda_study.md). The MAX HIT-RATE board carries the
+# pure-accuracy objective at λ=0 by construction.
+BLEND_LAMBDA_P10_COST = 0.0073
+
+# Display-only hurdle for the E[HR] column (Phase 5A): E[HR] =
+# p_hr * (1 + E[extra HR | HR>=1]), the extra-HR term estimated
+# league-level from the 2016-2026 regular-season slate (52,745 HR games)
+# by batter power tercile (b_hr_per_pa_750), EB-shrunk k=500 toward the
+# league mean 0.0702. No model change; the CSV ranking key stays p_hr.
+HURDLE_TERCILE_EDGES = (0.02691, 0.03557)
+HURDLE_EXTRA_BY_TERCILE = (0.04657, 0.05810, 0.08912)
 
 
 def predict_date(date: str, refresh: bool = False,
@@ -680,8 +697,22 @@ def predict_date(date: str, refresh: bool = False,
     eligible = feats_df["p_hr"] >= min_prob
     feats_df["sleeper_rank"] = feats_df.loc[eligible, "lift"].rank(
         ascending=False, method="first")
-    # blended main-board sort key (2026-08-04): probability + elevation
+    # blended discovery-board sort key (2026-08-04): probability + elevation
     feats_df["score"] = np.log(pm / (1 - pm)) + lambda_ * feats_df["lift"]
+
+    # E[HR] display column (Phase 5A hurdle, constants documented above)
+    power = feats_df["b_hr_per_pa_750"]
+    terc = np.digitize(power.fillna(power.median()).to_numpy(),
+                       HURDLE_TERCILE_EDGES)
+    feats_df["e_hr"] = feats_df["p_hr"] * (
+        1 + np.asarray(HURDLE_EXTRA_BY_TERCILE)[terc])
+    # both board ranks travel in the CSV so archives and the postmortem
+    # grade each board exactly as it stood (Board 1 = rank_hit <= 25,
+    # Board 2 = rank_disc <= 25)
+    feats_df["rank_hit"] = feats_df["p_hr"].rank(
+        ascending=False, method="first").astype(int)
+    feats_df["rank_disc"] = feats_df["score"].rank(
+        ascending=False, method="first").astype(int)
 
     # market join (evaluation/benchmark layer only — the model is
     # market-blind): live snapshot from the daily collector if present,
@@ -713,7 +744,8 @@ def predict_date(date: str, refresh: bool = False,
                                              feats_df["p_hr"], date)
 
     out_cols = ["batter_name", "team", "opponent", "starter_name", "park",
-                "p_hr", "p_candidate", "p_prev", "p_track2", "career_bbe",
+                "p_hr", "e_hr", "rank_hit", "rank_disc",
+                "p_candidate", "p_prev", "p_track2", "career_bbe",
                 "p_baseline", "vs_norm",
                 "day_pctile", "lift", "score",
                 "sleeper_rank"] + MARKET_COLS + [
@@ -749,9 +781,28 @@ def predict_date(date: str, refresh: bool = False,
     result["now"] = result["market_now"].map(_fmt_prob)
     result["move"] = result["market_move_pp"].map(_fmt_move)
 
-    # 1) MAIN BOARD first — blended sort key score = logit(p) + λ·lift
-    # (probability + elevation over the batter's own norm); probability,
-    # norm context, and market columns stay visible on every row
+    # 1) MAX HIT-RATE BOARD first (Phase 5A) — pure calibrated p_hr,
+    # the accuracy objective; E[HR] is the display-only hurdle
+    # expectation (multi-HR games priced by power tercile)
+    b1 = result.nlargest(25, "p_hr")[
+        ["batter_name", "tag", "team", "opponent", "starter_name",
+         "p_hr", "e_hr", "vs_norm", "day_pctile", "open", "now", "move",
+         "market_implied", "market_edge", "market_n_books",
+         "lineup_projected", "top_factors"]].copy()
+    for c, r in (("p_hr", 4), ("e_hr", 4), ("market_implied", 4),
+                 ("market_edge", 4)):
+        b1[c] = b1[c].round(r)
+    b1["why"] = b1.pop("top_factors").map(
+        lambda s: "; ".join(str(s).split("; ")[:2]))
+    print(f"\n=== 1) MAX HIT-RATE BOARD for {date} — top 25 by pure "
+          f"calibrated p_hr (model: {subdir}); E[HR] = hurdle-adjusted "
+          f"expected homers ===\n")
+    print(b1.reset_index(drop=True).to_string(index=True))
+
+    # 2) DISCOVERY BOARD — blended sort key score = logit(p) + λ·lift
+    # (probability + elevation over the batter's own norm); mechanics
+    # unchanged from the 2026-08-04 main board, λ default re-confirmed
+    # by the Phase 5A study
     main = result.nlargest(25, "score")[
         ["batter_name", "tag", "team", "opponent", "starter_name",
          "score", "p_hr", "vs_norm", "day_pctile", "open", "now", "move",
@@ -762,11 +813,13 @@ def predict_date(date: str, refresh: bool = False,
         main[c] = main[c].round(r)
     main["why"] = main.pop("top_factors").map(
         lambda s: "; ".join(str(s).split("; ")[:2]))
-    print(f"\nMain board (blended: probability + elevation) for {date} — "
-          f"score = logit(p_model) + {lambda_:g}·lift (model: {subdir}):\n")
+    print(f"\n=== 2) DISCOVERY BOARD (blended) for {date} — "
+          f"score = logit(p_model) + {lambda_:g}·lift; measured top-10 "
+          f"hit-rate cost vs Board 1 at λ=0.75: ~{BLEND_LAMBDA_P10_COST:.3f} "
+          f"(lambda_study.md) ===\n")
     print(main.reset_index(drop=True).to_string(index=True))
 
-    # 2) UNDER-THE-RADAR second (unchanged rules): genuinely non-obvious
+    # 3) UNDER-THE-RADAR third (unchanged rules): genuinely non-obvious
     # baselines (<= the slate's radar_baseline_pctile of p_baseline)
     # meaningfully elevated in RATIO terms, with the --min-prob absolute
     # floor so junk can't qualify
@@ -782,9 +835,9 @@ def predict_date(date: str, refresh: bool = False,
     radar = radar_all.head(10)[show_cols].copy()
     for c in ("p_hr", "p_baseline", "lift"):
         radar[c] = radar[c].round(4)
-    print(f"\nUnder-the-radar, today's their day — baseline <= slate p"
+    print(f"\n=== 3) UNDER-THE-RADAR (radar) — baseline <= slate p"
           f"{radar_baseline_pctile:.0f} ({base_cut:.4f}), p_model >= "
-          f"max({min_prob}, 1.5x baseline), lift-ranked:\n")
+          f"max({min_prob}, 1.5x baseline), lift-ranked ===\n")
     print(f"n qualifying today: {len(radar_all)}")
     if len(radar):
         print(radar.to_string(index=False))
@@ -801,8 +854,8 @@ def predict_date(date: str, refresh: bool = False,
               "(run `python -m hrmodel collect-odds` first for live edges)")
     else:
         snap = mk["market_snapshot"].mode().iat[0]
-        print(f"\n--- MARKET COMPARISON (snapshot: {snap}; "
-              f"{len(mk)} rows joined; model is market-blind) ---")
+        print(f"\n=== 4) MARKET COMPARISON (snapshot: {snap}; "
+              f"{len(mk)} rows joined; model is market-blind) ===")
         up = mk.nlargest(10, "market_edge")[
             ["batter_name", "tag", "team", "p_hr", "market_implied",
              "market_edge", "market_n_books", "market_best_price",

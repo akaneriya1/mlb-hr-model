@@ -2150,3 +2150,27 @@ selected mechanically; the measured cost is now printed in the
 Discovery Board header, and the new MAX HIT-RATE board carries the
 pure-accuracy objective. Archived-board sanity slice: only 2 gradable
 days (noise; machinery confirmed).
+
+### Stage 4 — boards restructured by objective (2026-08-05 22:05)
+
+Predict output is now four numbered boards:
+
+1. **MAX HIT-RATE BOARD** (primary position, NEW): top 25 by pure
+   calibrated `p_hr`, plus a display-only **E[HR]** column — hurdle
+   expectation `p_hr × (1 + E[extra HR | HR≥1])`, the extra-HR term
+   estimated from the 2016–2026 regular-season slate (52,745 HR games)
+   by batter power tercile (`b_hr_per_pa_750` edges 0.0269/0.0356),
+   EB-shrunk k=500 toward the league mean 0.0702 → multipliers
+   1.0466 / 1.0581 / 1.0891. Constants + provenance in `predict.py`;
+   no model change, CSV ranking key stays `p_hr`.
+2. **DISCOVERY BOARD (blended)**: the existing λ-blend table
+   unchanged (λ default 0.75, re-confirmed by the study), with the
+   measured top-10 hit-rate cost printed in its header.
+3. **UNDER-THE-RADAR**: unchanged rules, renumbered.
+4. **MARKET COMPARISON** + open→now movement: unchanged, renumbered.
+
+CSV additions: `e_hr`, `rank_hit` (Board 1 rank), `rank_disc`
+(Board 2 rank) — archives now record both boards exactly as they
+stood, so the postmortem can grade each board without reconstruction.
+Player card shows both ranks + E[HR]. Verified end-to-end on
+2026-08-04 (270 batters, all four boards + player-card fields).
