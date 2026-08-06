@@ -205,6 +205,9 @@ def devig(df: pd.DataFrame, fallback_booksum: float | None = None) -> pd.DataFra
     ref = (wide.groupby(["game_pk", "snapshot", "batter_id"])["booksum"]
            .mean().rename("ref_booksum").reset_index())
     wide = wide.merge(ref, on=["game_pk", "snapshot", "batter_id"], how="left")
+    # players with NO two-sided reference survive only via the fallback
+    # overround; flag them (Phase 5B additive column `devig_fallback`)
+    wide["no_ref"] = wide["ref_booksum"].isna()
     if fallback_booksum is not None:
         wide["ref_booksum"] = wide["ref_booksum"].fillna(fallback_booksum)
     yes_only = wide["p_devig"].isna() & wide["p_raw_Over"].notna()
@@ -213,9 +216,17 @@ def devig(df: pd.DataFrame, fallback_booksum: float | None = None) -> pd.DataFra
     wide = wide[wide["p_devig"].notna() & wide["p_raw_Over"].notna()]
 
     grp = wide.groupby(["game_pk", "snapshot", "batter_id"])
+    # book_disp / best_p_devig (Phase 5B, additive): cross-book sample
+    # std (NaN when a single book quotes) and the best de-vigged prob —
+    # market-quality inputs for the hybrid; existing consumers select
+    # their columns explicitly and are unaffected
     out = grp.agg(implied_prob=("p_devig", "median"),
                   n_books=("p_devig", "size"),
-                  best_price=("price_Over", "max")).reset_index()
+                  best_price=("price_Over", "max"),
+                  book_disp=("p_devig", "std"),
+                  best_p_devig=("p_devig", "max"),
+                  devig_fallback=("no_ref", "max")).reset_index()
+    out["devig_fallback"] = out["devig_fallback"].astype(int)
     idx = grp["price_Over"].idxmax()
     best = wide.loc[idx.dropna(), ["game_pk", "snapshot", "batter_id", "book",
                                    "p_raw_Over"]].rename(

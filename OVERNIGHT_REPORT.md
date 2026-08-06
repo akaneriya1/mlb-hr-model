@@ -2416,3 +2416,79 @@ p_candidate line. Verification recorded now, before the change: the
 spec's premise "postmortem auto-detects p_ columns" is FALSE — grading
 uses the hard-coded tuple `MODEL_COLS = (p_hr, p_candidate, p_prev,
 p_track2)` (postmortem.py:82); p_hybrid will be added explicitly.
+
+### Stage 2 — dataset build #1 (strict de-vig): 2026 coverage COLLAPSED; amendment recorded before any model run
+
+First build under the Stage 1 spec (strict two-sided de-vig, identical
+to `implied.parquet`) — coverage by season × cutoff, values recorded:
+
+| season | slate rows in window | morning joined | closing joined |
+|---|---|---|---|
+| 2023 | 36,432 | 33,655 (92.4%) | 35,484 (97.4%) |
+| 2024 | 44,496 | 39,926 (89.7%) | 43,668 (98.1%) |
+| 2025 | 44,586 | 39,551 (88.7%) | 42,881 (96.2%) |
+| **2026** | 29,736 | **3,265 (11.0%)** | **3,320 (11.2%)** |
+
+Diagnosis (verified directly in the raw store): the raw 2026 archive is
+COMPLETE (130 day files, all non-empty, thousands of rows/day) but 2026
+books post **Yes-only** HR boards — two-sided quote fraction 0.467
+(2024-06) → 0.18 (2025) → **0.00 on many 2026 days** (3 books). The
+strict rule "discard Yes-only quotes with no two-sided reference"
+therefore deletes almost all of 2026. This is the same regime shift the
+live collector already handles with a measured fallback overround
+(`_recent_booksum`, daily_collect.py, 2026-08-01) — so the strict
+historical rule now also MISMATCHES the serving regime the hybrid would
+run under.
+
+**Amendment 5B-1 (recorded openly BEFORE any hybrid model training;
+no model, baseline, or evaluation has been fit at this point):** the
+hybrid dataset de-vig follows the LIVE collector's rule, applied
+historically and mechanically: per date d, Yes-only players with no
+two-sided reference are de-vigged with the imputed overround
+booksum_fallback(d) = median two-sided booksum over official dates
+[d-14, d-1]; if < 50 two-sided quotes in that window, expand to
+[d-45, d-1]; if still < 50, the constant 1.08 (the live collector's
+documented fallback). Rows de-vigged this way carry a new indicator
+feature `mq_devig_fallback` = 1 (the model sees the regime). Players
+WITH a two-sided reference are de-vigged exactly as before —
+byte-identical to `implied.parquet` (asserted on the non-fallback
+subset). The trailing-window booksum uses only days strictly before d,
+so the strict no-later-snapshot rule is preserved; its executable
+assertion is refined to the per-date form (morning features of date d
+must be identical when date d's closing input rows are deleted; input
+window [d-45, d] so the trailing booksum is unchanged), checked on a
+stratified sample of dates every build. `devig()` gains an additive
+`devig_fallback` output column so live files carry the same indicator
+for serving. F3's test era (2026) is exactly the era this restores;
+evaluating the hybrid there under the strict rule would grade it on an
+11% unrepresentative sliver while serving would run on the fallback
+regime.
+
+### Stage 2 — dataset build #2 (Amendment 5B-1): COMPLETE (2026-08-05 22:50)
+
+`hrmodel/model/hybrid_data.py` → `data/features/hybrid/dataset.parquet`:
+**299,678 rows** (one per batter × game_pk × cutoff), 59,758
+fallback-devigged (mostly 2026, as diagnosed). All three build
+assertions PASS every build:
+
+1. **Strict no-later-snapshot rule** (per-date executable form): 49
+   sampled dates, 11,441 morning rows bit-identical with same-day
+   closing input rows deleted.
+2. **Archive consistency**: all 250,258 non-fallback overlap rows
+   equal `implied.parquet` exactly (max |Δp| < 1e-12, n_books equal).
+3. **p_indep_oof alignment**: 447,714 rows exact vs production meta;
+   elementwise official_date and label equality.
+
+Coverage by season × cutoff (joined / slate rows in window):
+
+| season | morning | closing |
+|---|---|---|
+| 2023 (May+) | 33,976 / 36,432 (93.3%) | 36,164 (99.3%) |
+| 2024 | 42,515 / 44,496 (95.5%) | 44,206 (99.4%) |
+| 2025 | 41,773 / 44,586 (93.7%) | 44,195 (99.1%) |
+| 2026 (≤07-31) | 27,444 / 29,736 (92.3%) | 29,405 (98.9%) |
+
+`devig()` gained three additive output columns (`book_disp`,
+`best_p_devig`, `devig_fallback`) so live files carry the same
+market-quality inputs for serving; existing consumers select columns
+explicitly and are unaffected.
