@@ -592,6 +592,11 @@ def predict_date(date: str, refresh: bool = False,
         log.warning("track1 live features FAILED (%s) — T/G/P2 features "
                     "degrade to NaN for this board", e)
 
+    # integrity gate (Phase 5A): the board grain is (batter, game_pk) —
+    # a duplicate here would double-count a batter across a doubleheader
+    # or a rescheduled game and silently corrupt every downstream table
+    slate_mod.assert_batter_game_unique(feats_df, f"predict_date({date})")
+
     if model_subdir:
         subdir = model_subdir
     else:

@@ -2079,3 +2079,25 @@ stage).
 This amends and supersedes the bare "≥21 graded days" clock recorded
 at Phase 4 Part 3. The postmortem promotion-clock line will report
 progress against all three (a) thresholds.
+
+### Stage 2 — integrity verification (2026-08-05 21:48)
+
+- **Uniqueness assertion on (batter, game_pk)** added as a hard gate in
+  three places: `slate.assemble` (the shared train/serve path),
+  `build_season` (post-labels), and `predict_date` (post-merges, before
+  scoring) — `slate.assert_batter_game_unique` raises with row count +
+  examples on any duplication.
+- **One-off full-slate audit: PASS.** 447,714 rows, 2016–2026:
+  0 duplicate (batter, game_pk) rows; 4,515 (batter, official_date)
+  pairs with >1 row all carry distinct game_pks (true doubleheaders /
+  makeups — zero fan-out); 0 game_pks under more than one
+  official_date (no rescheduled game appears under both original and
+  makeup dates); all 7,254 game_number=2 rows carry the doubleheader
+  flag.
+- **Row-count figure corrected**: median regular-season slate day =
+  **270 rows** (p90 288, max 360 on doubleheader-heavy days); full
+  seasons ≈ **43.7k rows** (2026 partial 30,690). Repo-wide search for
+  the erroneous "~2,200 rows/day": the ONLY occurrence was the
+  `test_slate.py` docstring (which already debunked it); README and
+  data/reports never carried it. Docstring rewritten to state
+  ~270/day, ~44k/season.

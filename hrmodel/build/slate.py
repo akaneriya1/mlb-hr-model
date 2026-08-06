@@ -165,6 +165,7 @@ def build_season(season: int, ctx: dict, force: bool = False) -> Path | None:
     slate = assemble(lineups, games, ctx, weather_fn=game_weather)
     labels = _labels(slate, ctx)
     slate = pd.concat([slate, labels], axis=1)
+    assert_batter_game_unique(slate, f"build_season({season})")
     out.parent.mkdir(parents=True, exist_ok=True)
     slate.to_parquet(out, index=False)
     log.info("slate season %s: %d rows, %.3f hr_binary rate",
@@ -310,7 +311,23 @@ def assemble(lineups: pd.DataFrame, games: pd.DataFrame, ctx: dict,
 
     slate = pd.concat([keep_ctx, bat_block, starter_joined, pen_block,
                        zone, cls, ars, blend], axis=1)
-    return slate.reset_index(drop=True)
+    slate = slate.reset_index(drop=True)
+    assert_batter_game_unique(slate, "slate.assemble")
+    return slate
+
+
+def assert_batter_game_unique(df: pd.DataFrame, where: str) -> None:
+    """Hard integrity gate: the row grain is (batter, game_pk), so any
+    duplication (doubleheader mishandling, a rescheduled game ingested
+    under two game records, a fan-out join) must fail loudly rather than
+    double-count a batter."""
+    dup = df.duplicated(subset=["batter", "game_pk"])
+    if dup.any():
+        sample = (df.loc[dup, ["batter", "game_pk"]]
+                  .drop_duplicates().head(5).to_dict("records"))
+        raise AssertionError(
+            f"{where}: {int(dup.sum())} duplicate (batter, game_pk) rows; "
+            f"examples: {sample}")
 
 
 def _labels(rows: pd.DataFrame, ctx: dict) -> pd.DataFrame:

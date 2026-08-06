@@ -35,11 +35,10 @@ def test_rows_per_game_is_18ish(slate):
 
 
 def test_daily_row_count_in_season(slate):
-    """~2,200 rows per full slate day (15 games x 2 x 9 = 270 per 15-game
-    day is wrong math in the spec sense: 15 games x 18 starters = 270; a
-    full 15-game day has 270 rows; '2200/day' counts a full week? We assert
-    the defensible invariant: full days (>= 14 games) have 14*18..16*18
-    rows)."""
+    """A full slate day is ~270 rows (15 games x 18 starters), i.e. ~44k
+    rows/season — NOT the "~2,200 rows/day" figure that once circulated
+    (corrected repo-wide, Phase 5A 2026-08-05). Asserted invariant: full
+    days (>= 14 games) have exactly games x 18 rows."""
     full_seasons = [s for s in _built()
                     if s not in (2020, config.current_season())]
     if not full_seasons:
