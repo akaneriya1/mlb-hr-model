@@ -2053,3 +2053,29 @@ today's boards, so its clock starts with tomorrow's grading).
 separately. Production now serves the Phase 4 configuration; p_prev
 and p_track2 accumulate live evidence daily; postmortem is the
 arbiter. STOP.
+
+---
+
+## Phase 5A — evaluation-regime upgrade + objective-separated boards (2026-08-05 21:37, authorized)
+
+Protocol restated before any work: production, all shadows
+(p_candidate / p_prev / p_track2), and the daily routine stay
+untouched. No new predictive features, no training of production
+models, no frozen-test contact. Overnight protocol applies
+(record-before-overwrite, three-strikes-stop, commit at each numbered
+stage).
+
+### Stage 1 — amended p_track2 promotion rule, PRE-REGISTERED (recorded verbatim, 2026-08-05 21:37, before any other Phase 5A work)
+
+> promotion after the clock requires ALL of — (a) ≥21 graded days AND
+> ≥250 rookie-slice (<200 career BBE) rows AND ≥25 rookie-slice homers
+> observed; (b) cumulative rookie-slice log-loss delta (p_track2 −
+> p_hr) favorable with a day-block bootstrap 95% CI excluding zero;
+> (c) overall log-loss delta not unfavorable beyond +0.0005. If (a)
+> unmet at day 21, the clock extends automatically until met; if (b)
+> inconclusive at day 35, the decision defers to the next scheduled
+> research review.
+
+This amends and supersedes the bare "≥21 graded days" clock recorded
+at Phase 4 Part 3. The postmortem promotion-clock line will report
+progress against all three (a) thresholds.
