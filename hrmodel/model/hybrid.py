@@ -425,7 +425,224 @@ def _write_report(out: dict) -> None:
     log.info("report -> %s", REPORT_MD)
 
 
+# ---------------------------------------------------------------------------
+# Serving (gate-conditional; shadow + display only — never a promotion)
+# ---------------------------------------------------------------------------
+# Snapshot rules (documented in meta and enforced in hybrid_predict):
+# - live file present (today's collector run) -> that latest snapshot;
+#   is_closing per row = 1 iff snapshot age <= CLOSING_AGE_MIN minutes
+#   before first pitch (a morning collector run scores as morning-class,
+#   a near-game run as closing-class);
+# - else the historical archive: prefer closing else morning per
+#   (game, batter); is_closing from the snapshot's own label;
+# - movement prior = latest strictly-earlier snapshot class available
+#   (open capture < morning < closing), exactly as in training;
+# - p_indep at serving = the live production prediction p_hr (the
+#   OOF-vs-live regime documented in hybrid_data.py);
+# - no snapshot joined -> p_hybrid NaN (rendered "—", off Board 5).
+CLOSING_AGE_MIN = 90.0
+
+
+def train_serving() -> dict:
+    """Train the serving hybrid on ALL qualifying rows through DATA_END
+    with the frozen config; production calibration recipe; persist to
+    data/models/hybrid/. Refuses to run unless the pre-registered gate
+    passed."""
+    ev = json.loads(REPORT_JSON.read_text())
+    assert ev["gate"]["pass"], \
+        "deployment gate did not PASS — refusing to train serving hybrid"
+    df, prod_feats = load_dataset()
+    feats = hybrid_features(prod_feats)
+    cfg = ev["frozen_config"]
+    ref_iter = ev["tuning"]["selected"]["best_iter"]
+    ref_rows = ev["tuning"]["n_tune_rows"]
+
+    def rounds_for(n): return max(1, round(ref_iter * n / ref_rows))
+
+    cal, cal_info = crossfit_calibrator(df, feats, cfg, rounds_for,
+                                        residual=True)
+    rounds = rounds_for(len(df))
+    m = fit_residual(df, feats, cfg, rounds)
+    HYBRID_DIR.mkdir(parents=True, exist_ok=True)
+    m.save_model(str(HYBRID_DIR / "model.txt"))
+    with open(HYBRID_DIR / "calibrator.pkl", "wb") as f:
+        pickle.dump(cal, f)
+    (HYBRID_DIR / "features.json").write_text(json.dumps(feats))
+    cfg_hash = hashlib.sha256(json.dumps(
+        {"cfg": cfg, "features": feats, "init_score": "base_margin"},
+        sort_keys=True).encode()).hexdigest()[:12]
+    meta = {
+        "role": ("market-hybrid SHADOW + Board 5 display only — "
+                 "pre-registered Phase 5B rule: no promotion, ever, in "
+                 "this phase; excluded from market-edge tables, drift "
+                 "grading, and sleeper/radar logic by definition"),
+        "params": cfg, "num_rounds": rounds, "n_rows": len(df),
+        "config_hash": cfg_hash,
+        "data_start": "2023-05-03", "data_end": "2026-07-31",
+        "init_score": "base_margin = logit(devigged consensus at the "
+                      "row's snapshot); predictions = sigmoid(base_margin"
+                      " + booster margin), then calibrator",
+        "scaled_from": {"best_iter": ref_iter, "rows": ref_rows,
+                        "source": "fold-1 internal tuning split"},
+        "calibration": ("production recipe: 5-fold temporal-block OOF "
+                        "isotonic + top-shrink auto-g"),
+        "cal_info": cal_info,
+        "snapshot_rules": {
+            "live": f"latest live snapshot; is_closing = snapshot age "
+                    f"<= {CLOSING_AGE_MIN:.0f} min before first pitch",
+            "archive": "closing preferred, else morning, per (game, "
+                       "batter); is_closing from the snapshot label",
+            "movement_prior": "latest strictly-earlier snapshot class "
+                              "(open < morning < closing)",
+            "p_indep_serving": "live production p_hr (train-time column "
+                               "is the stored temporal-block OOF)",
+            "no_snapshot": "p_hybrid NaN, shown as '—', off Board 5"},
+        "gate_evidence": "data/reports/hybrid_eval.md",
+        "trained_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    }
+    (HYBRID_DIR / "meta.json").write_text(json.dumps(meta, indent=1))
+    log.info("serving hybrid saved to %s (%d rows, %d rounds, cal g %.2f)",
+             HYBRID_DIR, len(df), rounds, cal_info["g"])
+    return meta
+
+
+def _hybrid_market_join(date: str, games: pd.DataFrame) -> pd.DataFrame:
+    """Market frame for serving: (game_pk, batter) + implied_prob + the
+    mq_* block, from the latest stored snapshot matching the run (live
+    file if present, else archive closing-else-morning). Empty frame
+    when nothing joins."""
+    from hrmodel.market.daily_collect import live_path, open_path
+    from hrmodel.market.devig import OUT_PATH as IMPLIED_PATH
+    from hrmodel.market.ingest_odds import ODDS_DIR
+
+    fp = (games.set_index("game_pk")["ts"]
+          if "ts" in games.columns else None)
+
+    imp = None
+    if live_path(date).exists():
+        imp = pd.read_parquet(live_path(date))
+        imp["snapshot"] = "live"
+    elif IMPLIED_PATH.exists():
+        arch = pd.read_parquet(IMPLIED_PATH)
+        arch = arch[arch["official_date"] == date]
+        if not arch.empty:
+            arch = (arch.sort_values("snapshot")   # closing < morning
+                    .drop_duplicates(["game_pk", "batter_id"],
+                                     keep="first"))
+            imp = arch
+    if imp is None or imp.empty:
+        return pd.DataFrame()
+
+    for c in ("book_disp", "best_p_devig", "devig_fallback", "n_books"):
+        if c not in imp.columns:
+            imp[c] = np.nan
+    out = imp.rename(columns={"batter_id": "batter"})[
+        ["game_pk", "batter", "snapshot", "implied_prob", "n_books",
+         "book_disp", "best_p_devig", "devig_fallback"]
+        + (["pulled_at"] if "pulled_at" in imp.columns else [])].copy()
+    out = out.rename(columns={"n_books": "mq_n_books",
+                              "book_disp": "mq_book_disp",
+                              "devig_fallback": "mq_devig_fallback"})
+    out["mq_best_vs_consensus"] = out["best_p_devig"] - out["implied_prob"]
+
+    # snapshot timestamp: live pull time, else the raw archive's
+    # per-(game, snapshot) request timestamp
+    if "pulled_at" in out.columns:
+        out["snap_ts"] = pd.to_datetime(out["pulled_at"], utc=True)
+    else:
+        raw_p = ODDS_DIR / f"date={date}.parquet"
+        if raw_p.exists():
+            t = (pd.read_parquet(raw_p,
+                                 columns=["game_pk", "snapshot",
+                                          "snapshot_ts"])
+                 .drop_duplicates(["game_pk", "snapshot"]))
+            t["snap_ts"] = pd.to_datetime(t["snapshot_ts"], utc=True)
+            out = out.merge(t[["game_pk", "snapshot", "snap_ts"]],
+                            on=["game_pk", "snapshot"], how="left")
+        else:
+            out["snap_ts"] = pd.NaT
+    if fp is not None:
+        out["mq_snapshot_age_min"] = (
+            (out["game_pk"].map(fp) - out["snap_ts"])
+            .dt.total_seconds() / 60.0)
+    else:
+        out["mq_snapshot_age_min"] = np.nan
+    out["is_closing"] = np.where(
+        out["snapshot"] == "closing", 1,
+        np.where(out["snapshot"] == "morning", 0,
+                 (out["mq_snapshot_age_min"] <= CLOSING_AGE_MIN)
+                 .astype(int)))
+
+    # movement prior: open capture, then archive morning where the row's
+    # class is closing (training's earliest-earlier-class rule)
+    prior = pd.Series(np.nan, index=out.index)
+    if open_path(date).exists():
+        op = (pd.read_parquet(open_path(date),
+                              columns=["game_pk", "batter_id",
+                                       "implied_prob"])
+              .drop_duplicates(["game_pk", "batter_id"])
+              .rename(columns={"batter_id": "batter",
+                               "implied_prob": "open_prob"}))
+        prior = out.merge(op, on=["game_pk", "batter"],
+                          how="left")["open_prob"]
+    if IMPLIED_PATH.exists():
+        arch = pd.read_parquet(IMPLIED_PATH,
+                               columns=["game_pk", "batter_id", "snapshot",
+                                        "implied_prob", "official_date"])
+        am = arch[(arch["official_date"] == date)
+                  & (arch["snapshot"] == "morning")]
+        if not am.empty:
+            am = (am.drop_duplicates(["game_pk", "batter_id"])
+                  .rename(columns={"batter_id": "batter",
+                                   "implied_prob": "am_prob"}))
+            amj = out.merge(am[["game_pk", "batter", "am_prob"]],
+                            on=["game_pk", "batter"], how="left")["am_prob"]
+            prior = prior.where(~((out["is_closing"] == 1)
+                                  & amj.notna()), amj)
+    out["mq_has_prior"] = prior.notna().astype(int)
+    out["mq_move_from_prior"] = out["implied_prob"] - prior
+    return out.drop(columns=["best_p_devig", "snap_ts", "snapshot"]
+                    + (["pulled_at"] if "pulled_at" in out.columns
+                       else []))
+
+
+def hybrid_predict(feats_df: pd.DataFrame, date: str,
+                   games: pd.DataFrame) -> tuple[np.ndarray, int]:
+    """(p_hybrid array aligned to feats_df, n rows with a joined
+    snapshot). feats_df must already carry p_hr (the serving p_indep)
+    and the production features. NaN where no snapshot joins."""
+    m = lgb.Booster(model_file=str(HYBRID_DIR / "model.txt"))
+    with open(HYBRID_DIR / "calibrator.pkl", "rb") as f:
+        cal = pickle.load(f)
+    feats = json.loads((HYBRID_DIR / "features.json").read_text())
+
+    mk = _hybrid_market_join(date, games)
+    out = np.full(len(feats_df), np.nan)
+    if mk.empty:
+        return out, 0
+    df = feats_df.merge(mk, on=["game_pk", "batter"], how="left",
+                        suffixes=("", "_hyb"))
+    assert len(df) == len(feats_df), "hybrid market join changed row count"
+    ok = df["implied_prob"].notna().to_numpy()
+    if ok.sum() == 0:
+        return out, 0
+    sub = df.loc[ok].copy()
+    sub["base_margin"] = np.log(
+        np.clip(sub["implied_prob"], 1e-5, 1 - 1e-5)
+        / (1 - np.clip(sub["implied_prob"], 1e-5, 1 - 1e-5)))
+    sub["p_indep_oof"] = sub["p_hr"]     # serving regime (meta note)
+    for c in feats:
+        if c not in sub.columns:
+            sub[c] = np.nan
+    out[ok] = cal.predict(predict_residual(m, sub, feats))
+    return out, int(ok.sum())
+
+
 if __name__ == "__main__":
+    import sys
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
-    evaluate()
+    if len(sys.argv) > 1 and sys.argv[1] == "serve":
+        train_serving()
+    else:
+        evaluate()

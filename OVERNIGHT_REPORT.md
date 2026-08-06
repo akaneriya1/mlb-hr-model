@@ -2556,3 +2556,31 @@ elevated (0.021-0.022, calibrator trained on 2023 only); it drops to
 edge over the CALIBRATED market narrows over time (−0.0012 → −0.0003
 → −0.0001) — consistent with the market sharpening; the edge over the
 era-matched independent model persists (−0.003 → −0.0004 → −0.0015).
+
+### Stage 4 — deployment (shadow + display only): COMPLETE (2026-08-05 23:25)
+
+- **Serving artifact** `data/models/hybrid/`: frozen config on ALL
+  299,678 qualifying rows through **2026-07-31**, 337 rounds (scaled
+  from 61 @ 70,140), production calibration recipe (5-fold temporal
+  OOF isotonic + top-shrink, **g = 0.90**, pooled OOF ll 0.35234);
+  model + calibrator + feature list (511) + config hash
+  `ee41a335005d` + data-end + snapshot rules all in meta. NOT a
+  promotion — meta's `role` field states the shadow+display-only rule.
+- **Predict CLI**: `p_hybrid` + `rank_hybrid` in the CSV;
+  `hybrid_predict` joins the latest stored snapshot matching the run
+  (live file when the collector ran → is_closing by the ≤90-min
+  first-pitch age rule; else archive closing-else-morning), computes
+  the mq_* block live (old live files lacking the new devig columns
+  degrade those features to NaN), serves p_indep = live production
+  p_hr per the documented regime, and returns NaN (rendered "—")
+  where no snapshot joins. Smoke test on today's live file: 270/270
+  rows joined, morning-class.
+- **Board 5 "MAX ACCURACY (MARKET-HYBRID)"**: top 25 by p_hybrid,
+  coverage line in the header, labeled as inheriting market opinion.
+- **Exclusions enforced in code**: p_hybrid is computed strictly AFTER
+  market_edge / lift / score / sleeper_rank / rank_hit / rank_disc
+  exist on the frame, with asserts making the ordering load-bearing;
+  the drift grading reads p_hr only. p_hybrid appears nowhere in the
+  edge tables, radar, or discovery logic.
+- Player card shows p_hybrid + hybrid board rank alongside the other
+  shadows.

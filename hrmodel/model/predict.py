@@ -502,9 +502,10 @@ def _print_player_card(feats_df: pd.DataFrame, player: str, date: str,
         f"p_model      : {f(r['p_hr'])}   E[HR] {f(r.get('e_hr'))}   "
         f"(shadows: p_candidate "
         f"{f(r['p_candidate'])} | p_prev {f(r.get('p_prev'))} | p_track2 "
-        f"{f(r.get('p_track2'))})",
+        f"{f(r.get('p_track2'))} | p_hybrid {f(r.get('p_hybrid'))})",
         f"board ranks  : hit-rate board #{f(r.get('rank_hit'), '.0f')} | "
-        f"discovery board #{f(r.get('rank_disc'), '.0f')}",
+        f"discovery board #{f(r.get('rank_disc'), '.0f')} | "
+        f"hybrid board #{f(r.get('rank_hybrid'), '.0f')}",
         f"p_baseline   : {f(r['p_baseline'])}   vs_norm {f(r['vs_norm'], '+.2f')} pp"
         f"   day_pctile {f(r['day_pctile'], '.1f')}",
         f"lineup       : slot {f(r['lineup_slot'], '.0f')}"
@@ -720,6 +721,32 @@ def predict_date(date: str, refresh: bool = False,
     feats_df = _join_market(feats_df, date)
     feats_df = _join_open_now(feats_df, date)
 
+    # p_hybrid shadow (Phase 5B, deployment gate PASSED 2026-08-05:
+    # data/reports/hybrid_eval.md) — Board 5 display + postmortem
+    # grading ONLY; it inherits market opinion by construction.
+    # EXCLUSIONS ENFORCED HERE IN CODE: every independent-model surface
+    # (market-edge tables, sleeper/radar lift, discovery score, board
+    # ranks — and the postmortem's drift grading, which reads p_hr)
+    # is computed ABOVE this point, before p_hybrid exists on the
+    # frame; the asserts make the ordering load-bearing.
+    for _c in ("market_edge", "lift", "score", "sleeper_rank",
+               "rank_hit", "rank_disc"):
+        assert _c in feats_df.columns, \
+            f"independent column {_c} must be computed before p_hybrid"
+    assert "p_hybrid" not in feats_df.columns
+    feats_df["p_hybrid"] = np.nan
+    try:
+        from hrmodel.model.hybrid import HYBRID_DIR, hybrid_predict
+        if (HYBRID_DIR / "model.txt").exists():
+            p_hyb, n_hyb = hybrid_predict(feats_df, date, games)
+            feats_df["p_hybrid"] = p_hyb
+            log.info("p_hybrid: %d/%d rows scored (snapshot joined)",
+                     n_hyb, len(feats_df))
+    except Exception as e:  # noqa: BLE001 - shadow is best-effort
+        log.warning("p_hybrid shadow scoring skipped: %s", e)
+    feats_df["rank_hybrid"] = feats_df["p_hybrid"].rank(
+        ascending=False, method="first")
+
     # starter name lookup for output
     import statsapi
     starter_ids = feats_df["starter_id"].dropna().astype(int).unique().tolist()
@@ -746,6 +773,7 @@ def predict_date(date: str, refresh: bool = False,
     out_cols = ["batter_name", "team", "opponent", "starter_name", "park",
                 "p_hr", "e_hr", "rank_hit", "rank_disc",
                 "p_candidate", "p_prev", "p_track2", "career_bbe",
+                "p_hybrid", "rank_hybrid",
                 "p_baseline", "vs_norm",
                 "day_pctile", "lift", "score",
                 "sleeper_rank"] + MARKET_COLS + [
@@ -899,6 +927,31 @@ def predict_date(date: str, refresh: bool = False,
               "|open→now| < 1pp):\n")
         print(standing[cols + ["gap_now_pp"]].round(4).to_string(index=False)
               if len(standing) else "(none)")
+
+    # 5) MAX ACCURACY (MARKET-HYBRID) board — Phase 5B shadow display.
+    # This board INHERITS MARKET OPINION by construction (the hybrid is
+    # anchored on the de-vigged consensus); it never appears in, or
+    # influences, the market-edge tables, drift grading, or
+    # sleeper/radar logic — those measure the independent model by
+    # definition (exclusion asserted above, before p_hybrid exists).
+    hyb = result.dropna(subset=["p_hybrid"])
+    print(f"\n=== 5) MAX ACCURACY BOARD (MARKET-HYBRID) for {date} — "
+          f"top 25 by p_hybrid; INHERITS MARKET OPINION (consensus-"
+          f"anchored residual model) ===")
+    print(f"[coverage: {len(hyb)}/{len(result)} rows with a joined "
+          f"snapshot; rows without one show '—' and cannot make this "
+          f"board]\n")
+    if hyb.empty:
+        print("[no market snapshot joined for this date — p_hybrid "
+              "unavailable; run `python -m hrmodel collect-odds` first]")
+    else:
+        b5 = hyb.nlargest(25, "p_hybrid")[
+            ["batter_name", "tag", "team", "opponent", "starter_name",
+             "p_hybrid", "p_hr", "market_implied",
+             "lineup_projected"]].copy()
+        for c in ("p_hybrid", "p_hr", "market_implied"):
+            b5[c] = b5[c].round(4)
+        print(b5.reset_index(drop=True).to_string(index=True))
 
     print(f"\nwrote {out_path} ({len(result)} batters)")
     return out_path
