@@ -2101,3 +2101,52 @@ progress against all three (a) thresholds.
   `test_slate.py` docstring (which already debunked it); README and
   data/reports never carried it. Docstring rewritten to state
   ~270/day, ~44k/season.
+
+### Stage 3 — λ study: Board-2 default selection rule, PRE-REGISTERED (2026-08-05 21:52, before any study numbers were computed)
+
+The Discovery Board's default λ will be selected mechanically from the
+study as: **the largest λ in {0, 0.25, 0.5, 0.75, 1.0} whose pooled
+mean per-day precision@10 cost vs λ=0 is ≤ 0.010** (i.e. at most one
+extra top-10 miss per 100 picks, day-block bootstrap mean). If no
+λ > 0 qualifies, the Discovery Board keeps λ=0.75 with its measured
+cost printed in its header (discovery is its stated objective; the
+MAX HIT-RATE board carries the accuracy objective either way).
+Study inputs: production temporal-block OOF predictions
+(`production_oof.parquet`, honest cross-fit calibrated column), joined
+back to the slate for the baseline features; archived live boards as a
+small sanity slice. Read-only throughout.
+
+### Stage 3 — λ study RESULTS (2026-08-05 21:58; full tables `data/reports/lambda_study.md` + `.json`)
+
+439,200 slate rows / 1,807 days (2016–2026; 8,514 rows on sub-5-game
+postseason-style days excluded — a top-25 board on a 2-game slate is
+not the product). OOF alignment verified exactly (elementwise y match
+after reproducing the retrain's sort). Pooled means, day-block
+bootstrap 95% CIs:
+
+| λ | precision@5 | precision@10 | precision@25 | recall@10 |
+|---|---|---|---|---|
+| 0 | 0.2497 | 0.2350 | 0.2136 | 0.0852 |
+| 0.25 | 0.2530 | 0.2359 | 0.2111 | 0.0857 |
+| 0.5 | 0.2466 | 0.2319 | 0.2082 | 0.0841 |
+| 0.75 | 0.2394 | 0.2277 | 0.2058 | 0.0828 |
+| 1.0 | 0.2329 | 0.2235 | 0.2039 | 0.0812 |
+
+Paired per-day differences vs λ=0 (the real measurement):
+
+- **λ=0.75 top-10 hit-rate cost (headline): −0.0073 [−0.0119,
+  −0.0029] — a REAL cost, CI excludes zero** (≈0.7 fewer hits per 100
+  top-10 picks; at @5 the cost is −0.0103 [−0.0178, −0.0031]).
+- λ=0.25 is free at the top (Δ@5 +0.0033, Δ@10 +0.0009, CIs span 0)
+  with a tiny real @25 cost (−0.0025 [−0.0041, −0.0008]).
+- λ=1.0: −0.0116 @10, fails the 0.010 gate.
+- Expected-vs-observed hits@10 track each other closely at every λ
+  (e.g. λ=0.75: expected 2.298 vs observed 2.277) — the calibrated
+  probabilities honestly price the blended board's picks.
+
+**Board-2 default under the pre-registered rule: λ = 0.75** (largest
+λ with mean @10 cost ≤ 0.010; measured cost 0.0073). The rule
+selected mechanically; the measured cost is now printed in the
+Discovery Board header, and the new MAX HIT-RATE board carries the
+pure-accuracy objective. Archived-board sanity slice: only 2 gradable
+days (noise; machinery confirmed).
