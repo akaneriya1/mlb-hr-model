@@ -2933,3 +2933,47 @@ model train<=2025-09-28. Eval: data/reports/starter_bf_eval.json.
   table, rolling table, C0 contamination report, per-fold sub-model
   standalone tables. Implementation: hrmodel/model/phase5c_gate.py
   (report-only module).
+
+### Stage C4 — gate results: SEED GATE FAIL, phase closed at the pre-registered stop (2026-08-06 18:57)
+
+| seed | base ll | base+S ll | paired diff |
+|---|---|---|---|
+| 110 | 0.35972 | 0.35985 | +0.00013 |
+| 111 | 0.35956 | 0.35971 | +0.00015 |
+| 112 | 0.35989 | 0.35996 | +0.00008 |
+| 113 | 0.35974 | 0.35999 | +0.00025 |
+| 114 | 0.35972 | 0.35997 | +0.00025 |
+| 115 | 0.35974 | 0.35978 | +0.00004 |
+| 116 | 0.35969 | 0.35981 | +0.00013 |
+| 117 | 0.35956 | 0.35986 | +0.00030 |
+| 118 | 0.35970 | 0.35990 | +0.00020 |
+| 119 | 0.35979 | 0.35990 | +0.00011 |
+
+Means: base ll 0.35971 (AUC 0.6313, eceT 0.00377) vs base+S ll
+0.35987 (AUC 0.6309, eceT 0.00360). Paired gap **-0.00016**
+(base+S WORSE on all 10 seeds), SE 0.000026, gap/SE **-6.2x** →
+**FAIL** on both Amendment-1 conditions. This is not a near-miss: the
+sign is uniformly unfavorable — the 9 group-S columns cost the
+production configuration a small but systematic amount on the classic
+split. Consistent with the C1 standalone finding (the empirical
+opportunity baseline is strong in the current era, so E[PA]/exposure
+add mostly redundant-or-noisy signal on top of lineup_slot,
+pg_expected_bf, starter_pa_share and friends already in the 502).
+
+**Pre-registered consequence executed**: rolling-origin confirmation
+NOT run (rule: only on (a) PASS); no production retrain, no promotion
+— HARD STOP honored; nothing outside data/reports was written by the
+gate. The sub-models and their boundary-disciplined side tables remain
+committed and maintained for the future simulator (per-PA opportunity
+decomposition is exactly the simulator's input grammar), and the
+exposure vectors stand ready if a future phase revisits the 0.4-0.85
+starter-share clip inside the production feature set. Gate artifact:
+data/reports/phase5c_gate.json.
+
+**Phase 5C summary**: C0 integrity fix live (quarantine + anomaly
+line, contamination 0.0000%), C1/C2 sub-models built with full
+boundary discipline (battery 67/67), C3 group S wired train/serve
+parity, C4 gate FAILED honestly at the seed stage and the phase
+stopped exactly where the pre-registration said it must. Production
+model, all shadows, the hybrid artifact, and the daily routine were
+untouched throughout.
