@@ -429,3 +429,121 @@ def test_phase4_a3_gate_and_visibility():
         assert abs(row["a3_hr_bbe_400"] - expect) < 1e-9, (
             f"batter {row['batter']} {ts}: stored "
             f"{row['a3_hr_bbe_400']:.6f} != brute {expect:.6f}")
+
+
+# ---------------------------------------------------------------------------
+# Phase 5C sub-models: PA-count distribution + starter survival
+# ---------------------------------------------------------------------------
+def _check_5c_side_metas(side_dir, first_test_year, first_season):
+    metas = sorted(side_dir.glob("season=*.json"))
+    if not metas:
+        pytest.skip(f"{side_dir.name} side tables not built yet")
+    early = set(range(first_season, first_test_year))
+    for mp in metas:
+        meta = json.loads(mp.read_text())
+        season = meta["season"]
+        tmax = pd.Timestamp(meta["train_max_date"])
+        if meta["mode"] == "forward":
+            assert season >= first_test_year
+            assert tmax < _season_start(season), (
+                f"{side_dir.name} season {season}: forward train max "
+                f"{tmax} not before season start")
+            assert max(meta["train_seasons"]) < season
+        else:
+            assert meta["mode"] == "oof"
+            assert season in early
+            assert season not in meta["train_seasons"], (
+                f"{side_dir.name} season {season}: OOF window contains "
+                "the scored season")
+            assert set(meta["train_seasons"]) <= early - {season}
+
+
+def test_pa_count_side_table_boundaries():
+    from hrmodel.build.pa_count import (FIRST_SEASON, FIRST_TEST_YEAR,
+                                        SIDE_DIR)
+    _check_5c_side_metas(SIDE_DIR, FIRST_TEST_YEAR, FIRST_SEASON)
+
+
+def test_starter_bf_side_table_boundaries():
+    from hrmodel.build.starter_bf import (FIRST_SEASON, FIRST_TEST_YEAR,
+                                          SIDE_DIR)
+    _check_5c_side_metas(SIDE_DIR, FIRST_TEST_YEAR, FIRST_SEASON)
+
+
+def _check_5c_serving_meta(model_dir):
+    meta_path = model_dir / "meta.json"
+    if not meta_path.exists():
+        pytest.skip(f"{model_dir.name} serving model not built yet")
+    meta = json.loads(meta_path.read_text())
+    tmax = pd.Timestamp(meta["train_max_date"])
+    assert tmax < _season_start(meta["train_end_season"] + 1), (
+        f"{model_dir.name}: serving train max {tmax} reaches into the "
+        "season it scores")
+
+
+def test_pa_count_serving_boundary():
+    from hrmodel.build.pa_count import MODEL_DIR
+    _check_5c_serving_meta(MODEL_DIR)
+
+
+def test_starter_bf_serving_boundary():
+    from hrmodel.build.starter_bf import MODEL_DIR
+    _check_5c_serving_meta(MODEL_DIR)
+
+
+def test_pa_count_refit_2019():
+    """Refit-and-compare (deterministic training params): rebuild the
+    season-2019 forward artifact from the recorded window and demand
+    the stored class probabilities exactly."""
+    from hrmodel.build import pa_count as pc
+
+    side = pc.SIDE_DIR / "season=2019.parquet"
+    meta_p = pc.SIDE_DIR / "season=2019.json"
+    if not side.exists() or not meta_p.exists():
+        pytest.skip("pa_count side tables not built yet")
+    meta = json.loads(meta_p.read_text())
+    assert meta["mode"] == "forward"
+    df = pc.build_frame(list(range(pc.FIRST_SEASON, 2020)))
+    tr = df[df["season"] < 2019]
+    te = df[df["season"] == 2019]
+    assert str(tr["official_date"].max()) == meta["train_max_date"]
+    b = pc._fit(tr, meta["config"])
+    p = b.predict(te[pc.FEATURES], num_iteration=meta["num_iteration"])
+    stored = pd.read_parquet(side)
+    j = te[["batter", "game_pk"]].reset_index(drop=True).join(
+        pd.DataFrame(p, columns=[f"pa_p_{c}" for c in pc.CLASS_NAMES])
+    ).merge(stored, on=["batter", "game_pk"],
+            suffixes=("_refit", "_stored"))
+    assert len(j) == len(te)
+    for c in pc.CLASS_NAMES:
+        d = (j[f"pa_p_{c}_refit"] - j[f"pa_p_{c}_stored"]).abs().max()
+        assert d < 1e-9, f"pa_count refit mismatch class {c}: {d}"
+
+
+def test_starter_bf_refit_2019():
+    """Refit-and-compare for the survival model's season-2019 forward
+    artifact: bucket probabilities on the starts table must reproduce
+    exactly under the recorded config."""
+    from hrmodel.build import starter_bf as sb
+
+    side = sb.SIDE_DIR / "season=2019_starts.parquet"
+    meta_p = sb.SIDE_DIR / "season=2019.json"
+    if not side.exists() or not meta_p.exists():
+        pytest.skip("starter_bf side tables not built yet")
+    meta = json.loads(meta_p.read_text())
+    assert meta["mode"] == "forward"
+    full = json.loads((sb.MODEL_DIR / "meta.json").read_text())["tuning"]
+    cfg = {**full, **meta["config"]}
+    df = sb.build_frame(list(range(sb.FIRST_SEASON, 2020)))
+    tr = df[df["season"] < 2019]
+    te = df[df["season"] == 2019].reset_index(drop=True)
+    assert str(tr["official_date"].max()) == meta["train_max_date"]
+    p, _ = sb._predict_fold(tr, te, cfg)
+    stored = pd.read_parquet(side)
+    j = te[["game_pk", "pitcher_id"]].join(
+        pd.DataFrame(p, columns=[f"r_{n}" for n in sb.BUCKET_NAMES])
+    ).merge(stored, on=["game_pk", "pitcher_id"])
+    assert len(j) == len(te)
+    for n in sb.BUCKET_NAMES:
+        d = (j[f"r_{n}"] - j[f"sx_bf_{n}"]).abs().max()
+        assert d < 1e-9, f"starter_bf refit mismatch bucket {n}: {d}"

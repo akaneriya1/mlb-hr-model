@@ -110,19 +110,19 @@ def build_frame(seasons: list[int] | None = None) -> pd.DataFrame:
                                  st["away_team_id"], st["home_team_id"])
 
     # bf_l3: mean BF of the 3 most recent prior starts (as-of)
-    st = st.sort_values(["pitcher_id", "game_date"])
+    st = st.sort_values(["pitcher_id", "game_date"], kind="mergesort")
     st["bf_l3"] = (st.groupby("pitcher_id")["batters_faced"]
                    .transform(lambda s: s.shift(1).rolling(3, min_periods=1)
                               .mean()))
 
     # team hook tendency: same-season expanding mean starter BF strictly
     # before the date, shrunk toward the same-day league expanding mean
-    st = st.sort_values(["team_id", "game_date"])
+    st = st.sort_values(["team_id", "game_date"], kind="mergesort")
     grp = st.groupby(["team_id", "season"])["batters_faced"]
     st["team_cum_mean"] = grp.transform(
         lambda s: s.shift(1).expanding().mean())
     st["team_cum_n"] = grp.transform(lambda s: s.shift(1).expanding().count())
-    st = st.sort_values("game_date")
+    st = st.sort_values("game_date", kind="mergesort")
     lg = st.groupby(["season", "game_date"])["batters_faced"].mean()
     lg = lg.groupby(level=0).transform(
         lambda s: s.shift(1).expanding().mean()).rename("lg_cum_mean")
@@ -159,7 +159,12 @@ def build_frame(seasons: list[int] | None = None) -> pd.DataFrame:
                   right_on=["game_pk", "starter_id"], how="inner")
 
     st["y"] = bf_bucket(st["batters_faced"])
-    return st.reset_index(drop=True)
+    # canonical row order: the frame must be BIT-IDENTICAL whether built
+    # for all seasons or a prefix (the C3 refit-and-compare test refits
+    # from a subset build) — stable sorts above + a unique-key sort here
+    st = st.sort_values(["game_pk", "pitcher_id"],
+                        kind="mergesort").reset_index(drop=True)
+    return st
 
 
 # ---------------------------------------------------------------------------

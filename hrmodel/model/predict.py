@@ -629,6 +629,27 @@ def predict_date(date: str, refresh: bool = False,
         log.warning("track1 live features FAILED (%s) — T/G/P2 features "
                     "degrade to NaN for this board", e)
 
+    # Phase 5C group S (opportunity decomposition): computed live from
+    # the C1/C2 serving artifacts through the same construction
+    # functions the builders use (train/serve parity). Best-effort:
+    # production does not train on these yet; failures degrade to NaN.
+    try:
+        from hrmodel.build.group_s import GROUP_S, compute_live
+        gs = compute_live(feats_df, date, games)
+        feats_df = feats_df.merge(gs, on=["batter", "game_pk"],
+                                  how="left", validate="one_to_one")
+        log.info("group S live: %d/%d rows with starter exposure",
+                 int(feats_df["sx_starter_share"].notna().sum()),
+                 len(feats_df))
+    except Exception as e:  # noqa: BLE001
+        for c in ("pa_e", "pa_var", "pa_p_ge5", "sx_p_pass1",
+                  "sx_p_pass2", "sx_p_pass3", "sx_p_pass4", "sx_p_pass5",
+                  "sx_starter_share"):
+            if c not in feats_df.columns:
+                feats_df[c] = np.nan
+        log.warning("group S live computation FAILED (%s) — S columns "
+                    "degrade to NaN for this board", e)
+
     # integrity gate (Phase 5A): the board grain is (batter, game_pk) —
     # a duplicate here would double-count a batter across a doubleheader
     # or a rescheduled game and silently corrupt every downstream table

@@ -2875,3 +2875,61 @@ exactly as the mechanism implies (P(3rd PA vs starter): slot 1 = 0.840
 never express). Side tables (starts-grain bucket probs + batter-grain
 sx_p_pass1..5) for 2016-2026 with boundary metadata; serving hazard
 model train<=2025-09-28. Eval: data/reports/starter_bf_eval.json.
+
+### Stage C3 — feature group S + boundary discipline: COMPLETE (2026-08-06 18:21)
+
+- **Group S (9 columns)**: pa_e, pa_var, pa_p_ge5, sx_p_pass1..5,
+  sx_starter_share = E[# PA vs starter] / E[PA] with P(PA>=1)=P(PA>=2)
+  =1 approximation (the <=2 class cannot split 0/1 from 2; sub-2-PA
+  starters are ~1% of rows — recorded). Assembly:
+  hrmodel/build/group_s.py; side_table_frame() for training/eval
+  (439,812 rows 2016-2026, ZERO nulls, E[PA] mean 4.02, starter-share
+  median 0.625), compute_live() for serving — both through the same
+  formula and the same feature-construction functions.
+- **Predict wiring**: group S computed live in predict_date's assemble
+  path (after track1, before model predict), best-effort with NaN
+  degradation + loud warning, exactly the track1 pattern. Live smoke
+  on today's board: **198/198 rows with starter exposure**; C0
+  quarantine and hybrid exclusion unchanged.
+- **Boundary tests** (test_submodel_boundaries.py, +6): per-season
+  metadata assertions for both sub-models (forward: train_max_date <
+  season start; OOF: scored season excluded from its own window),
+  serving-meta assertions, and refit-and-compare on the 2019 forward
+  fold for BOTH sub-models demanding exact (<1e-9) reproduction of
+  stored probabilities under the recorded config/window.
+- **Determinism fix found by the refit test**: starter_bf's frame
+  used unstable quicksorts on tie-heavy keys, so row order (and hence
+  LightGBM fits) depended on how many seasons were loaded — the 2019
+  refit from a subset build differed by up to 0.178 in bucket probs.
+  Fixed with stable mergesorts + a canonical (game_pk, pitcher_id)
+  final sort; side tables + serving artifact rebuilt under the frozen
+  tuning (--skip-tune). Rebuilt fold table (still 8/8 WINs; shifts
+  <= 0.004): 2019 -0.15509, 2020 -0.21295, 2021 -0.16653,
+  2022 -0.13284, 2023 -0.12239, 2024 -0.09823, 2025 -0.09104,
+  2026 -0.13828. All 6 new boundary tests green after the rebuild;
+  pa_count reproduced exactly on the first attempt.
+
+### Stage C4 — gating: pre-registration (recorded 2026-08-06 18:22, before any gate computation)
+
+- **Gate (a) seed gate**: 10 seeds (110-119), base (502 production
+  features = 491 slate + 11 track1) vs base+S (+9 group-S columns from
+  the boundary-disciplined side tables), classic split train <= 2022 /
+  val 2023, production params (ablation_alpha1) with per-seed early
+  stopping — the exact Phase 4 study machinery. **Amendment-1 rule**:
+  PASS iff paired mean logloss gap >= 0.0002 AND >= 2.5x SE of the
+  per-seed paired diffs. Diagnostics (AUC, top-decile ECE) reported
+  either way.
+- **Gate (b) rolling-origin confirmation** (only on (a) PASS): folds
+  train < Y -> test Y, Y=2019..2026 (2026 partial), both configs,
+  production config + rows-proportional rounds (ablation best_iter
+  scaled by rows/283,464 — the production retrain convention; no early
+  stopping, no peeking). Require ALL of: favorable mean Δll, base+S
+  wins >= 5 of 8 folds, pooled-across-folds day-block bootstrap 95% CI
+  on Δll excluding zero (identical estimator to the 5B hybrid gate).
+- **If (a) FAILS**: stop after reporting — the sub-models remain
+  valuable for the future simulator; record that.
+- **HARD STOP regardless of outcome**: no production retrain, no
+  promotion, nothing written outside data/reports. Deliverables: seed
+  table, rolling table, C0 contamination report, per-fold sub-model
+  standalone tables. Implementation: hrmodel/model/phase5c_gate.py
+  (report-only module).
