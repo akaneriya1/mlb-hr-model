@@ -2721,3 +2721,128 @@ Amendment 5B-1 for 2026 coverage all fall inside the plausibility
 band, implied 0.0231-0.5857 with no model conflict). **Contamination
 0.0000% < 0.5% ⇒ NO hybrid rebuild flag. The placeholder-board
 pathology is a live-collector phenomenon only.**
+
+### Stage C1 — PA-count distribution model: design (recorded before computation)
+
+- **Labels**: actual PA count per (starting batter, game) from the PA
+  table (game_type R), 2016-present; classes {<=2, 3, 4, 5, >=6}.
+  Games entirely absent from the PA table (postponed/suspended; 73 such
+  games in 2016-17 alone) are DROPPED, not labeled 0; a lineup batter
+  with 0 PA in a played game is a genuine rare outcome and stays in
+  class <=2 (129/88,758 rows in the 2016-17 smoke frame, mostly slot 9).
+- **Training frame**: the slate feature store (one row per starting
+  batter per game — every feature as-of by construction), plus two
+  columns built here: team_obp_30 and team_pa_pg_30 (trailing 30
+  calendar days, games strictly before the row's date, same season;
+  league same-day fill under 15 games; global constants 0.315/38.0 when
+  no team is thick). **Amendment C1-1**: the design's "runs/game" is
+  implemented as trailing team PA-per-game — final scores are not
+  stored in the schedule tables (would need new ingestion), and PA/game
+  is computable as-of from the SAME table as the labels and is the
+  mechanically closer driver of individual PA counts. Team-offense
+  windowing is one shared query-based function (team_offense_for) used
+  identically at training and serving (C3 parity).
+- **Features (14)**: lineup_slot, is_home, team_obp_30, team_pa_pg_30,
+  px_allowed_blend = coalesce(p_xwobacon_allowed_400, _1200, _prev),
+  pg_expected_bf, pen_k_rate_200, pen_hr_per_pa_allowed_200,
+  hr_pf_overall, elevation_m, temp_c, month, game_number, is_night.
+- **Model**: LightGBM multiclass (5 classes). Tuning: exactly 8 configs
+  (num_leaves {15,31} x min_data_in_leaf {200,1000} x learning_rate
+  {0.05,0.1}), earliest fold ONLY (train 2016-18, val 2019, early stop
+  50); config + iteration count frozen for all later folds (no
+  per-fold early stopping — later folds never peek).
+- **Baseline**: empirical class distribution by lineup_slot x
+  home/away from each fold's training window (Laplace +1; unseen cells
+  get the global training distribution).
+- **Evaluation**: rolling-origin, train <= Y-1 -> test Y for
+  Y = 2019..2026 (2026 partial); multiclass log loss vs baseline per
+  fold + E[PA] MAE diagnostic. Report: data/reports/pa_count_eval.json.
+- **Outputs per row**: 5-class distribution, E[PA], Var[PA], P(PA>=5).
+  E/Var use class-conditional PA means/variances measured on the
+  scoring model's own training window only.
+- **Boundary discipline (C3)**: side tables per season — seasons >=
+  2019 scored strictly forward (model trained < Y); 2016-2018 scored
+  season-blocked OOF within the earliest window; per-season JSON meta
+  records mode/train_seasons/train_max_date; serving model trains on
+  all completed seasons and scores only current-season dates.
+
+### Stage C2 — starter-survival model: design (recorded before computation)
+
+- **Labels**: batters_faced of is_starter appearances joined to
+  regular-season games, 2016-present.
+- **Form chosen by fold-1 log loss on the bucket classes {<=12, 13-18,
+  19-24, 25+}** (train 2016-18, val 2019), documented in the eval
+  report: (a) discrete-time hazard — one row per BF index k=1..bf,
+  exit indicator at the final index, binary LightGBM h(k|x); survival
+  chains S(q)=prod(1-h); no censoring (every start ends); vs (b)
+  multiclass over the 4 buckets, with S(q) inside a bucket from the
+  training-window empirical conditional. Tuning budget: 8 bucket
+  configs (same grid as C1) + 8 hazard variants (4 configs x rounds
+  {200,400}, fixed rounds because the expanded hazard set has no
+  clean early-stop val), all inside fold 1 only.
+- **Features (14, as-of)**: pg_expected_bf, pg_days_rest,
+  pg_is_starter_role, pg_velo_l3, pg_velo_decline, pg_career_starts
+  (slate builder, as-of by construction), bf_l3 (mean BF of the 3 most
+  recent PRIOR starts, shifted), team_bf_shrunk (same-season expanding
+  team mean starter BF strictly before the date, shrunk n/(n+20) to
+  the same-day league expanding mean, fallback 22.0), opp_obp_30 /
+  opp_pa_pg_30 (opposing lineup, reusing C1's shared as-of windower),
+  hr_pf_overall, elevation_m, temp_c, month.
+- **Baseline**: empirical bucket distribution by month x
+  is_starter_role (Laplace +1) from each fold's training window.
+- **Evaluation**: rolling-origin train < Y -> test Y, Y=2019..2026,
+  bucket log loss vs baseline. Report: data/reports/starter_bf_eval.json.
+- **Per-(batter,game) exposure vector (the deliverable)**: the
+  batter's j-th PA (j=1..5) is his team's (slot + 9*(j-1))-th PA, and
+  it is against the starter iff the starter's total BF reaches that
+  count — sx_p_passj = S(slot + 9*(j-1)), continuous and unclipped
+  (the 0.4-0.85 starter_pa_share clip's conceptual replacement; the
+  old feature is untouched). Stored per season keyed (batter,
+  game_pk); starts-grain bucket probs stored alongside.
+- **Boundary discipline**: identical to C1 (forward >= 2019,
+  season-blocked OOF 2016-18, per-season meta, serving model on all
+  completed seasons). Deterministic LightGBM params in both sub-models
+  (deterministic/force_row_wise/num_threads=4) so the C3
+  refit-and-compare tests can assert exact equality.
+
+**Amendment C1-2 (recorded 2026-08-06 18:10, before any gate)**: the
+first C1 run froze the raw fold-1 iteration count (81) for all later
+folds; the partial fold table showed the expected underfit signature as
+the training window grew (2019 −0.034 vs baseline, 2021 −0.030, but
+2022 +0.010 and 2023 −0.0003; first-run log preserved in
+pa_count_build.log history). Rounds now scale rows-proportionally from
+the tuned fold (best_iter x n_rows / ref_rows) — the SAME convention
+Stage 10 and the Phase 5B serving artifact use. The frozen fold-1
+CONFIG (nl31/md200/lr0.05, val ll 1.04171) is unchanged; the amendment
+touches round counts only and was made on sub-model diagnostics, never
+on any C4 gate output (no gate had been run). Run stopped and
+restarted; the C4 gate tables will come exclusively from the amended
+build.
+
+### Stage C1 — PA-count distribution model: COMPLETE (2026-08-06 18:13)
+
+Frame: 440,442 rows, 2016-2026 (dead games dropped per design). Frozen
+config nl31 / md200 / lr0.05 (fold-1 val ll 1.04171 @ 81 iters,
+ref_rows 131,202); rounds scale rows-proportionally (Amendment C1-2).
+
+| fold | n | model ll | baseline ll | Δ | verdict |
+|---|---|---|---|---|---|
+| 2019 | 43,722 | 1.04171 | 1.07586 | -0.03415 | WIN |
+| 2020 | 16,164 | 1.17664 | 1.15225 | +0.02439 | loss (COVID season) |
+| 2021 | 43,722 | 1.02925 | 1.05915 | -0.02990 | WIN |
+| 2022 | 43,740 | 1.04348 | 1.02972 | +0.01376 | loss |
+| 2023 | 43,740 | 1.06185 | 1.05942 | +0.00242 | loss (thin) |
+| 2024 | 43,722 | 1.04317 | 1.04585 | -0.00267 | WIN |
+| 2025 | 43,740 | 1.05411 | 1.05327 | +0.00084 | loss (thin) |
+| 2026 | 30,690 | 1.08454 | 1.08290 | +0.00164 | loss (thin, partial) |
+
+E[PA] MAE 0.55-0.63 across folds. **Honest read**: large wins in the
+pre-rule-change era (2019/2021), a clear COVID-season miss, and
+near-ties (±0.003) from 2023 on — the slot x home/away empirical
+baseline is strong in the current era. The sub-model's value to the
+main model is NOT this head-to-head: group S feeds E[PA]/Var[PA]/
+P(PA>=5) as continuous features and C4's pre-registered gate is the
+only arbiter. Recorded as-is; no post-hoc tweaking of the frozen
+config. Side tables season=2016..2026 (3 OOF + 8 forward) + serving
+model (253 rounds, train<=2025-09-28) written with per-season
+boundary metadata; eval: data/reports/pa_count_eval.json.
