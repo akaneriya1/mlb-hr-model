@@ -2492,3 +2492,67 @@ Coverage by season × cutoff (joined / slate rows in window):
 `best_p_devig`, `devig_fallback`) so live files carry the same
 market-quality inputs for serving; existing consumers select columns
 explicitly and are unaffected.
+
+### Amendment 5B-2 (recorded BEFORE any model fit; results-blind)
+
+Stage 1 wrote that the independent baseline's boosting rounds "scale
+from the production reference" (best_iter 518 @ 283,464 rows). At F1's
+train size (36,432 slate rows) that convention yields ~67 rounds at
+lr 0.02 — a severely UNDERFIT strawman whose only effect would be to
+bias the deployment gate toward PASS. Amended mechanically, in the
+hybrid's favor's OPPOSITE direction: the independent baseline gets its
+reference iteration from the SAME internal fold-1 temporal split the
+hybrid's tuning uses (train ≤ 2023-08-31, val 2023-09-01→2023 end,
+early stopping on val hr_binary, production config), then per-fold
+rounds = that best_iter scaled by train-row ratio — identical
+procedure, era-matched, not underfit by construction. The hybrid's own
+convention is unchanged from Stage 1. No model of any kind had been
+fit when this was recorded.
+
+### Stage 3 — hybrid model + rolling-origin evaluation: GATE PASS (2026-08-05 23:12)
+
+Full tables: `data/reports/hybrid_eval.md` (+ `.json`). Tuning inside
+fold 1 only (12 of 16 grid cells, seed-42 sample): **frozen config
+num_leaves 15, min_data_in_leaf 2000, lr 0.02, λ2 5.0, best_iter 61 @
+70,140 rows** (residual models converge in tens of iterations — the
+market prior already carries most of the signal). Independent-baseline
+reference (Amendment 5B-2): iter 182 @ 28,098 rows, same internal
+split.
+
+Per fold × cutoff (log loss; hybrid / calibrated-market / independent;
+Δ = hybrid − baseline, day-block bootstrap 95% CI):
+
+| fold | cutoff | n | hybrid | market | indep | Δ vs market | Δ vs indep |
+|---|---|---|---|---|---|---|---|
+| F1 (test 2024) | morning | 42,515 | **0.34834** | 0.34955 | 0.35135 | −0.00122 [−0.00218, −0.00046] | −0.00301 [−0.00449, −0.00164] |
+| F1 | closing | 44,206 | **0.34480** | 0.34606 | 0.34817 | −0.00126 [−0.00228, −0.00028] | −0.00338 [−0.00480, −0.00207] |
+| F2 (test 2025) | morning | 41,773 | **0.35456** | 0.35500 | 0.35478 | −0.00044 [−0.00109, +0.00034] | −0.00022 [−0.00132, +0.00098] |
+| F2 | closing | 44,195 | **0.35062** | 0.35088 | 0.35105 | −0.00026 [−0.00102, +0.00063] | −0.00044 [−0.00142, +0.00059] |
+| F3 (test 2026) | morning | 27,444 | **0.35099** | 0.35114 | 0.35231 | −0.00015 [−0.00073, +0.00043] | −0.00132 [−0.00235, −0.00030] |
+| F3 | closing | 29,405 | **0.34648** | 0.34657 | 0.34822 | −0.00009 [−0.00062, +0.00046] | −0.00174 [−0.00267, −0.00078] |
+
+AUC ordering hybrid > market > indep in every cell (e.g. F3 closing
+0.6341 / 0.6327 / 0.6245). The de-shaded (isotonic) market baseline
+beats the RAW consensus by ~0.002-0.004 log loss everywhere — the
+shading correction is real and the market baseline is not a strawman.
+
+**Deployment gate (mechanical):**
+
+| cutoff | fold wins vs market | vs indep | pooled Δll vs market | pooled Δll vs indep | verdict |
+|---|---|---|---|---|---|
+| morning | 3/3 | 3/3 | −0.00066 [−0.00114, −0.00021] | −0.00155 [−0.00232, −0.00082] | PASS |
+| closing | 3/3 | 3/3 | −0.00059 [−0.00109, −0.00006] | −0.00186 [−0.00260, −0.00116] | PASS |
+
+**GATE: PASS** — beats BOTH baselines in 3/3 folds at each cutoff
+(needed ≥2/3) and all four pooled day-block CIs exclude zero.
+Deployment (shadow + display only, NO promotion of anything) proceeds
+per the pre-registered rule.
+
+Observations recorded (not acted on): (1) per-fold significance lives
+mostly in F1; F2/F3 per-fold CIs vs the market span zero while the
+pooled CIs (the gate estimator) exclude it. (2) F1's top-decile ECE is
+elevated (0.021-0.022, calibrator trained on 2023 only); it drops to
+0.001-0.005 by F2/F3 as the calibration era grows. (3) The hybrid's
+edge over the CALIBRATED market narrows over time (−0.0012 → −0.0003
+→ −0.0001) — consistent with the market sharpening; the edge over the
+era-matched independent model persists (−0.003 → −0.0004 → −0.0015).
