@@ -2846,3 +2846,32 @@ only arbiter. Recorded as-is; no post-hoc tweaking of the frozen
 config. Side tables season=2016..2026 (3 OOF + 8 forward) + serving
 model (253 rounds, train<=2025-09-28) written with per-season
 boundary metadata; eval: data/reports/pa_count_eval.json.
+
+### Stage C2 — starter-survival model: COMPLETE (2026-08-06 18:14)
+
+**Form choice (fold-1, documented)**: HAZARD — discrete-time survival
+over BF (nl15 / md1000 / lr0.05, 200 rounds, ref_rows 14,563 starts)
+at fold-1 bucket ll 0.93353 vs the best bucket-multiclass config
+0.94434 (nl31/md200/lr0.05). 8 bucket configs + 8 hazard variants
+tried, fold 1 only.
+
+| fold | n starts | model ll | baseline ll | Δ | verdict |
+|---|---|---|---|---|---|
+| 2019 | 4,844 | 0.93353 | 1.08934 | -0.15581 | WIN |
+| 2020 | 1,794 | 1.08515 | 1.29406 | -0.20891 | WIN |
+| 2021 | 4,851 | 1.00607 | 1.17280 | -0.16673 | WIN |
+| 2022 | 4,847 | 0.93694 | 1.07132 | -0.13438 | WIN |
+| 2023 | 4,855 | 0.91187 | 1.03215 | -0.12028 | WIN |
+| 2024 | 4,855 | 0.89828 | 0.99748 | -0.09920 | WIN |
+| 2025 | 4,856 | 0.91090 | 1.00154 | -0.09064 | WIN |
+| 2026 | 3,403 | 0.88588 | 1.02460 | -0.13871 | WIN |
+
+**8/8 fold wins** vs the month x is_starter_role empirical baseline,
+margins -0.091..-0.209. Exposure vectors verified on season 2024:
+bounded [0,1], monotone pass1 >= pass2 on 100% of rows, slot-graded
+exactly as the mechanism implies (P(3rd PA vs starter): slot 1 = 0.840
+-> slot 9 = 0.129; P(4th PA vs starter) <= 0.063 everywhere — the
+4th-time-through is nearly extinct, which the 0.4-0.85 clip could
+never express). Side tables (starts-grain bucket probs + batter-grain
+sx_p_pass1..5) for 2016-2026 with boundary metadata; serving hazard
+model train<=2025-09-28. Eval: data/reports/starter_bf_eval.json.
