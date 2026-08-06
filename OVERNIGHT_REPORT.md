@@ -2610,3 +2610,31 @@ era-matched independent model persists (−0.003 → −0.0004 → −0.0015).
 - All 8 postmortem tests green unmodified; live postmortem run clean
   (2 graded days re-rendered identically, 2026-08-05 correctly skipped
   as incomplete).
+
+### Stage 6 — close-out: COMPLETE (2026-08-06)
+
+- **Battery: 54/54 PASS.** The overnight rerun
+  (`battery_5b_rerun.log`) was cut off before pytest printed its
+  summary line (log holds only the 54-dot `[100%]` progress line), so
+  the battery was re-run in full today: exit code 0, 54 dots, no
+  F/E markers, and `pytest --collect-only` confirms exactly 54 tests
+  collected. No test was modified in this stage.
+- **Nothing retrained or re-run**: serving artifact
+  `data/models/hybrid/` (hash `ee41a335005d`, data through
+  2026-07-31, g = 0.90) untouched, as were the Stage 2 dataset and the
+  Stage 3 eval report.
+- **Today's predict (2026-08-06, run 15:13 local)**: 198 batters,
+  hybrid coverage 151/198 on Board-eligible rows; Board 5 and Board 1
+  top-10s recorded in the final report. Board 5 and Board 1 agree on
+  Schwarber/Harper at 1-2; the hybrid pulls p_hr's more extreme
+  probabilities toward the market (e.g. Schwarber 0.392 → 0.292 vs
+  market 0.327) and drops Board 1's market-outlier picks (Alonso at
+  market 0.023, and the two market-NaN rows) from its top 10.
+- **Source note for the record**: the season × cutoff coverage table
+  is persisted in the Stage 2 build output (`hybrid_data_build2.log`
+  JSON block), not in `data/reports/hybrid_eval.md` — the eval report
+  carries the fold × cutoff gate tables and the gate verdict (PASS).
+- Phase 5B is closed. Production model, existing shadows, and daily
+  routine were untouched for the entire phase; the hybrid remains
+  shadow + display only, with promotion out of scope per the
+  pre-registered rule.
