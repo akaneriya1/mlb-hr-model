@@ -78,8 +78,14 @@ DRIFT_MIN_DISAGREE_PP = 2.0
 # signed drifts are rounded to 2dp; a rounded 0.00pp move counts as flat
 DRIFT_FLAT_EPS_PP = 0.005
 # multi-model arbiter (Phase 4 Part 3): every prediction column graded
-# when present on a board; p_track2's rookie slice is the live question
-MODEL_COLS = ("p_hr", "p_candidate", "p_prev", "p_track2")
+# when present on a board; p_track2's rookie slice is the live question.
+# NOTE (Phase 5B, verified): this tuple is the grading roster — columns
+# are NOT auto-detected; a new shadow column must be added here.
+MODEL_COLS = ("p_hr", "p_candidate", "p_prev", "p_track2", "p_hybrid")
+# Global CI display rule (Phase 5B): any cumulative delta CI prints
+# "insufficient days (<10)" instead of a verdict until >= 10 graded
+# days back it (retroactive — applies to every line incl. p_candidate)
+MIN_CI_DAYS = 10
 ROOKIE_BBE = 200.0
 TRACK2_MIN_GRADED_DAYS = 21   # >= 3 weeks before promotion discussion
 # Amended p_track2 promotion rule (Phase 5A Stage 1, pre-registered
@@ -334,6 +340,20 @@ def reconstruct_tables(board: pd.DataFrame,
     else:
         b["board1"] = b["rank"] <= BOARD1_SIZE
 
+    # Board 5 (MAX ACCURACY market-hybrid, Phase 5B): archived
+    # rank_hybrid when present, else top-25 by p_hybrid among rows with
+    # a joined snapshot; absent entirely on boards without p_hybrid
+    b["board5"] = False
+    ph = (pd.to_numeric(b["p_hybrid"], errors="coerce")
+          if "p_hybrid" in b.columns else pd.Series(np.nan, index=b.index))
+    if "rank_hybrid" in b.columns and \
+            pd.to_numeric(b["rank_hybrid"], errors="coerce").notna().any():
+        b["board5"] = (pd.to_numeric(b["rank_hybrid"], errors="coerce")
+                       <= BOARD1_SIZE)
+    elif ph.notna().any():
+        b["board5"] = ph.rank(ascending=False, method="first") <= BOARD1_SIZE
+    b["_has_hybrid"] = ph.notna()
+
     base_cut = float(b["p_baseline"].quantile(radar_baseline_pctile / 100.0))
     radar_mask = ((b["p_baseline"] <= base_cut)
                   & (b["p_hr"] >= np.maximum(min_prob,
@@ -395,6 +415,7 @@ def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
     main_rows = scope.index[scope["tables"].str.contains("main")]
     radar_rows = scope.index[scope["tables"].str.contains("radar")]
     board1_rows = scope.index[scope["board1"]]
+    board5_rows = scope.index[scope["board5"]]
     obs = [0] * N_DECILES
     for h in homerers:
         obs[h["decile"] - 1] += 1
@@ -509,6 +530,11 @@ def grade_board(board: pd.DataFrame, hr_counts: dict[int, int],
                  "n_rows": main_stats["n_rows"],
                  "captured_hr": main_stats["captured_hr"]},
         "board1": _table_stats(board1_rows),
+        # board5 exists only where the board carried p_hybrid; n_scored
+        # records the board's hybrid snapshot coverage over this scope
+        "board5": ({**_table_stats(board5_rows),
+                    "n_scored": int(scope["_has_hybrid"].sum())}
+                   if scope["_has_hybrid"].any() else None),
         "radar": {"hits": radar_stats["hits"],
                   "expected": radar_stats["expected"],
                   "n_rows": radar_stats["n_rows"],
@@ -586,6 +612,7 @@ def _grade_day(date: str, files: list[Path],
                     "captured_hr": 0},
            "board1": {"hits": 0, "expected": 0.0, "n_rows": 0,
                       "captured_hr": 0},
+           "board5": None,
            "radar": {"hits": 0, "expected": 0.0, "n_rows": 0,
                      "captured_hr": 0},
            "deciles": {"observed": [0] * N_DECILES,
@@ -615,6 +642,14 @@ def _grade_day(date: str, files: list[Path],
                 day[key][f] += part[key].get(f, 0)
             day[key]["expected"] = round(
                 day[key]["expected"] + part[key]["expected"], 2)
+        if part.get("board5"):
+            b5 = day["board5"] or {"hits": 0, "expected": 0.0, "n_rows": 0,
+                                   "captured_hr": 0, "n_scored": 0}
+            for f in ("hits", "n_rows", "captured_hr", "n_scored"):
+                b5[f] += part["board5"].get(f, 0)
+            b5["expected"] = round(b5["expected"]
+                                   + part["board5"]["expected"], 2)
+            day["board5"] = b5
         day["deciles"]["observed"] = [
             a + b for a, b in zip(day["deciles"]["observed"],
                                   part["deciles"]["observed"])]
@@ -743,6 +778,14 @@ def _day_lines(day: dict) -> list[str]:
             f"expected (MAX HIT-RATE board, top-{BOARD1_SIZE} p_hr; "
             f"{b1['captured_hr']} HR captured incl. multi; "
             f"{b1['n_rows']} rows in scope)")
+    b5 = day.get("board5")
+    if b5 and b5.get("n_rows"):
+        lines.append(
+            f"  board5 : {b5['hits']} hit(s) vs {b5['expected']:.2f} "
+            f"expected (MAX ACCURACY market-hybrid, top-{BOARD1_SIZE} "
+            f"p_hybrid; {b5['captured_hr']} HR captured incl. multi; "
+            f"{b5['n_rows']} rows in scope; hybrid coverage "
+            f"{b5['n_scored']} rows)")
     lines += [
         f"  board2 : {mn['hits']} hit(s) vs {mn['expected']:.2f} expected "
         f"(DISCOVERY blended board"
@@ -851,6 +894,15 @@ def _cumulative(days: list[dict]) -> list[str]:
         lines.append(
             f"  board1 : {b1h} hit(s) vs {b1e:.2f} expected (MAX HIT-RATE "
             f"board, {len(b1days)} day(s); {b1c} HR captured incl. multi)")
+    b5days = [d for d in days if (d.get("board5") or {}).get("n_rows")]
+    if b5days:
+        b5h = sum(d["board5"]["hits"] for d in b5days)
+        b5e = sum(d["board5"]["expected"] for d in b5days)
+        b5c = sum(d["board5"].get("captured_hr", 0) for d in b5days)
+        lines.append(
+            f"  board5 : {b5h} hit(s) vs {b5e:.2f} expected (MAX ACCURACY "
+            f"market-hybrid, {len(b5days)} day(s); {b5c} HR captured "
+            f"incl. multi)")
     mnc = sum(d["main"].get("captured_hr", 0) for d in days
               if "captured_hr" in d["main"])
     lines += [
@@ -975,8 +1027,12 @@ def _model_arbiter_lines(days: list[dict]) -> list[str]:
             continue
         est, lo, hi = _day_boot_ci([r[0] for r in rows],
                                    [r[1] for r in rows])
-        ci = (f" [95% CI {lo:+.5f}, {hi:+.5f}]"
-              if not np.isnan(lo) else " [CI needs >= 2 days]")
+        # global CI display rule (Phase 5B): no CI verdict until >= 10
+        # graded days back it — applies to every column, retroactively
+        if len(rows) < MIN_CI_DAYS:
+            ci = f" — insufficient days (<{MIN_CI_DAYS}) for a CI verdict"
+        else:
+            ci = f" [95% CI {lo:+.5f}, {hi:+.5f}]"
         lines.append(
             f"    Δll {col:<11} vs p_hr (paired, {len(rows)} day(s), "
             f"{sum(r[1] for r in rows)} rows): {est:+.5f}{ci}")
@@ -995,7 +1051,9 @@ def _model_arbiter_lines(days: list[dict]) -> list[str]:
             [r["sum_ll_p_track2"] - r["sum_ll_p_hr"] for r in rks],
             [r["n"] for r in rks])
         ci = (f" [95% CI {rookie_delta[1]:+.5f}, {rookie_delta[2]:+.5f}]"
-              if not np.isnan(rookie_delta[1]) else " [CI needs >= 2 days]")
+              if len(rks) >= MIN_CI_DAYS
+              else f" — insufficient days (<{MIN_CI_DAYS}) for a CI "
+                   f"verdict")
         lines.append(
             f"    rookie slice (<{ROOKIE_BBE:.0f} BBE): {n_rookie} rows, "
             f"{hits_rookie} HR — ll p_track2 {ll_t2:.5f} vs p_hr "
@@ -1009,14 +1067,15 @@ def _model_arbiter_lines(days: list[dict]) -> list[str]:
     gate_a = (f"(a) days {n_t2_days}/{TRACK2_MIN_GRADED_DAYS}, rookie "
               f"rows {n_rookie}/{TRACK2_MIN_ROOKIE_ROWS}, rookie HR "
               f"{hits_rookie}/{TRACK2_MIN_ROOKIE_HR}")
-    if rookie_delta and not np.isnan(rookie_delta[1]):
+    if rookie_delta and not np.isnan(rookie_delta[1]) \
+            and len(rks) >= MIN_CI_DAYS:
         favorable = rookie_delta[2] < 0
         gate_b = (f"(b) rookie Δll {rookie_delta[0]:+.5f} "
                   f"[{rookie_delta[1]:+.5f}, {rookie_delta[2]:+.5f}] — "
                   + ("FAVORABLE, CI excludes 0" if favorable
                      else "not yet conclusive"))
     else:
-        gate_b = "(b) rookie Δll CI: insufficient days"
+        gate_b = f"(b) rookie Δll CI: insufficient days (<{MIN_CI_DAYS})"
     t2_rows = [(d["model_deltas"]["p_track2"]["d_sum_ll"],
                 d["model_deltas"]["p_track2"]["n"])
                for d in days if "p_track2" in (d.get("model_deltas") or {})]
@@ -1084,7 +1143,12 @@ def _write_md(days: list[dict]) -> None:
              "by lineup-confirmed vs projected and by board-cutoff bucket "
              "(night-before / morning / afternoon, from archive "
              "timestamps) with per-cutoff reliability; paired shadow "
-             "deltas carry day-block bootstrap 95% CIs. The late-coverage "
+             "deltas carry day-block bootstrap 95% CIs, and no delta CI "
+             "renders a verdict until >= 10 graded days back it "
+             "(Phase 5B display rule, applied to every column). "
+             "Board 5 (MAX ACCURACY market-hybrid, top 25 by p_hybrid, "
+             "archived rank_hybrid when present) is graded on days whose "
+             "boards carry it. The late-coverage "
              "line counts graded homerers absent from the day's earliest "
              "board._",
              "", "## Cumulative", "", "```"]

@@ -2584,3 +2584,29 @@ era-matched independent model persists (−0.003 → −0.0004 → −0.0015).
   edge tables, radar, or discovery logic.
 - Player card shows p_hybrid + hybrid board rank alongside the other
   shadows.
+
+### Stage 5 — postmortem integration + CI hygiene: COMPLETE (2026-08-05 23:30)
+
+- **Auto-detect premise verified FALSE and fixed**: grading uses the
+  hard-coded roster `MODEL_COLS` (now documented as such in a comment);
+  `p_hybrid` added explicitly — it is graded per-day and cumulatively
+  like every other column, with paired Δll vs p_hr, on every board
+  that carries it.
+- **Board 5 per-board grading**: board5 = top-25 by archived
+  `rank_hybrid` (p_hybrid-rank reconstruction for boards lacking it),
+  graded alongside board1/board2/radar with hits vs expected,
+  captured-HR, and a hybrid-coverage count (`n_scored`); day and
+  cumulative lines render only on days whose boards carry p_hybrid, so
+  no stored day is re-graded (schema is additive).
+- **Global CI display rule (retroactive)**: any cumulative delta CI
+  prints "insufficient days (<10) for a CI verdict" instead of a CI
+  until ≥10 graded days back it — applied to every shadow Δll line,
+  the rookie-slice delta, and the promotion clock's gate (b) display.
+  Verified live: the p_candidate line now reads
+  `Δll p_candidate vs p_hr (paired, 2 day(s), 414 rows): +0.00253 —
+  insufficient days (<10) for a CI verdict` (previously it printed a
+  CI + verdict at 2 days). The p_track2 promotion RULE itself is
+  unchanged (its gate (a) already requires ≥21 days).
+- All 8 postmortem tests green unmodified; live postmortem run clean
+  (2 graded days re-rendered identically, 2026-08-05 correctly skipped
+  as incomplete).
