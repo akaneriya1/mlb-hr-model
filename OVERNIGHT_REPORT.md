@@ -2264,3 +2264,30 @@ pass over it. Future feature/model candidates are judged by:
    training/selection decision, day-block bootstrap CIs on cumulative
    paired deltas, promotion rules pre-registered before the clock
    starts.
+
+### Stage 8 — close-out verification (2026-08-05 23:20)
+
+`predict --date 2026-08-05` end-to-end on the untouched production
+artifact: exit 0, 270 batters, archive copy landed
+(2026-08-05T2218.csv), **all four boards rendered** (MAX HIT-RATE
+with E[HR], DISCOVERY with the measured λ-cost in its header, radar,
+market + open→now).
+
+Five standard sanity checks — ALL PASS: (1) p_hr range
+[0.010, 0.344]; (2) sum p_hr 34.5 (~31–36 expected); (3) board-1
+top-5 = Alvarez, Caminero, Schwarber, Devers, Machado — plausible;
+(4) lineups posted 100%, starter_known 100%; (5) production meta
+current (train_data_end 2026-08-04, base+T+G+P2, g=0.90 — untouched
+all phase). Shadows/new columns 100% populated (p_candidate, p_prev,
+p_track2, career_bbe, e_hr, rank_hit, rank_disc);
+corr(p_hr, p_prev) 0.971, corr(p_hr, p_track2) 0.951; 46 rookie rows
+with mean p_track2 0.1028 vs p_hr 0.1120 (AAA shrinkage visible);
+board1/board2 top-25 overlap 19/25 — the two objectives genuinely
+diverge on 6 slots today.
+
+Postmortem re-run: 2 graded days (today correctly skipped as
+incomplete), all new sections rendering; promotion clock printing the
+amended three-gate rule at (a) 0/21 days, 0/250 rookie rows, 0/25
+rookie HR. **Full battery 54/54 PASS** (50 prior + 4 negative
+controls). Production, all shadows, and the daily routine untouched
+throughout Phase 5A. STOP.
