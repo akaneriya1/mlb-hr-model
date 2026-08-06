@@ -51,11 +51,43 @@ computable strictly before the game's first pitch:
   target `y = alpha*hr_binary + (1-alpha)*game_xhr` uses the park-neutral
   xHR sub-model, and final probabilities are recalibrated against the pure
   binary outcome on the validation year.
-- Temporal splits only: train ≤ 2022, val 2023, test 2024–2025.
+- Temporal splits only: train ≤ 2022, val 2023, test 2024–2025 (see the
+  standing evaluation regime below for how candidates are judged now that
+  the 2024–25 frozen test is retired as arbiter).
 - Enforced by tests (`tests/test_leakage.py`): a 200-row brute-force as-of
   audit, a doubleheader audit, a shuffled-label canary (test AUC must be
   ~0.5), and a time-shift canary (current-game AUC must not materially beat
-  next-game AUC).
+  next-game AUC). Negative controls (`tests/test_negative_controls.py`,
+  Phase 5A): +7-day-shifted weather must not improve a val fit, a pure-
+  noise feature must not crack the top-100 gain importances of a
+  production-config fit, and post-first-pitch boards / non-reference
+  market snapshots are unjoinable in postmortem grading.
+
+## Evaluation regime (standing protocol, formalized 2026-08-05)
+
+The 2024–2025 frozen test set is **retired as an arbiter**. It was
+touched once per research phase through Phase 4, and Phase 4's Track 2
+consumed it as training data; its recorded numbers remain valid as a
+historical record for the artifacts they scored, but no future decision
+may cite a new pass over it. Future feature/model candidates are judged
+by, in order:
+
+1. **Validation-stage selection (unchanged)**: 10-seed studies on the
+   classic split with the mechanical seed-gate — select iff the mean val
+   log-loss gain is ≥ 0.0002 AND ≥ 2.5× the SE of the paired per-seed
+   differences, simplicity tie-break within 0.0001.
+2. **Rolling-origin confirmation (replaces the frozen-test pass)**: for
+   each origin year Y in 2019–2025, train on seasons ≤ Y−1 and test on
+   season Y, candidate vs reference on identical rows; report the
+   per-year Δ log loss plus **mean, median, worst year, and years won**.
+   A candidate must win the mean and at least 4 of 7 years, with no
+   catastrophic worst year, to reach deployment discussion.
+3. **Prequential (2026-forward) grading**: every deployed artifact —
+   production and each shadow column — is graded daily by the postmortem
+   arbiter on data that postdates every training/selection decision.
+   Cumulative paired deltas carry day-block bootstrap 95% CIs; promotion
+   rules are pre-registered before the clock starts (see the amended
+   p_track2 rule in OVERNIGHT_REPORT.md, Phase 5A Stage 1).
 
 ## Full backfill from scratch
 
@@ -244,9 +276,11 @@ reads them), restore the config splits, and run `retrain-production`.
 5. **Artifact mismatch:** `production/meta.json` `train_data_end` should be
    recent; a `RuntimeError` about feature columns from `retrain-production`
    means the slate schema changed since tuning — re-tune before promoting.
-6. **Escalate:** `uv run pytest` (leakage battery) and re-run
-   `uv run python -m hrmodel evaluate` against the frozen 2024-25 test to
-   confirm the pipeline still beats the baselines.
+6. **Escalate:** `uv run pytest` (leakage + negative-control battery).
+   As a pipeline smoke check `uv run python -m hrmodel evaluate` still
+   scores the 2024-25 holdout — that is a plumbing check only; the
+   2024-25 set is retired as an arbiter (see "Evaluation regime") and
+   its numbers must not drive any modeling decision.
 
 ## Feature dictionary (generated from code)
 
