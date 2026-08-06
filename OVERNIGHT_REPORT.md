@@ -2291,3 +2291,128 @@ amended three-gate rule at (a) 0/21 days, 0/250 rookie rows, 0/25
 rookie HR. **Full battery 54/54 PASS** (50 prior + 4 negative
 controls). Production, all shadows, and the daily routine untouched
 throughout Phase 5A. STOP.
+
+---
+
+## Phase 5B — market-residual hybrid model (2026-08-05, authorized)
+
+Protocol restated before any work: the independent production model,
+its features, all existing shadows (p_candidate / p_prev / p_track2),
+and the daily routine stay UNTOUCHED. The hybrid is a NEW, separate
+artifact. Overnight protocol applies (record-before-overwrite,
+three-strikes-stop, commit per stage). **Pre-registered deployment
+rule executes mechanically — no promotion of anything, ever, in this
+phase; "deployment" means shadow + display only.**
+
+### Stage 1 — pre-registered design (recorded 2026-08-05, before any computation)
+
+**Training data.** One row per (batter, game_pk, cutoff) for cutoff ∈
+{morning, closing}, official dates 2023-05-03 (first odds-archive
+date) → 2026-07-31. A row qualifies iff the slate row joins a
+de-vigged consensus at that exact snapshot, produced by the SAME
+map_names + devig pipeline that built `implied.parquet` (rebuilt from
+the raw odds store with per-book detail kept; consensus asserted equal
+to `implied.parquet` on the overlap). Coverage reported by season ×
+cutoff. Columns:
+
+- the 502 production features (production `features.json`, slate +
+  Track 1 side-tables);
+- `base_margin` = logit(de-vigged consensus at that snapshot), clip
+  1e-5;
+- market-quality features computable at that snapshot only:
+  `mq_n_books`; `mq_book_disp` = sample std (ddof=1, NaN when
+  n_books < 2) of per-book de-vigged probs; `mq_best_vs_consensus` =
+  max per-book de-vigged prob − consensus median; `mq_move_from_prior`
+  = consensus(cutoff) − consensus(earliest strictly-earlier snapshot
+  class of the same (game, batter): night-before open capture <
+  morning < closing) with `mq_has_prior` indicator (else NaN + 0 — for
+  morning rows the archive holds no earlier snapshot, so
+  training-coverage of this feature lives on closing rows;
+  serving-time morning rows use the open capture when one exists);
+  `mq_snapshot_age_min` = minutes from snapshot_ts to first pitch
+  (commence_time), from the raw archive;
+- `is_closing` cutoff indicator;
+- `p_indep_oof` = production's stored temporal-block OOF prediction
+  (`production_oof.parquet`, honest cross-fit calibrated column
+  `oof_cal_cv`), aligned by reproducing the retrain's sort and
+  asserted: row count 447,714 exact and elementwise y == hr_binary.
+  **OOF-vs-live regime note (documented up front):** the OOF column is
+  cross-fit — the model scoring a row never trained on that row's
+  contiguous date block — but its sibling folds DO train on blocks
+  after the row's date (a 2024 row is scored by a model that saw
+  2025-26). At serving time p_indep is the live production prediction
+  (trained strictly through yesterday). The feature is therefore
+  slightly stronger in training than live; this is the standard OOF
+  stacking regime, accepted and recorded here.
+
+**Strict temporal rule, asserted in code every build:** no market
+field of a row may derive from any snapshot later than the row's
+cutoff. Executable check: the full morning-cutoff feature block must
+reproduce IDENTICALLY when every closing-snapshot input row is deleted
+from the pipeline input; assertion runs inside the builder.
+
+**Model.** LightGBM residual on `base_margin` via init_score,
+objective cross_entropy, labels hr_binary. Predictions =
+sigmoid(base_margin + model margin). Light tuning, ≤12 configs:
+12 sampled without replacement (seed 42) from the 16-cell grid
+num_leaves {15,31} × min_data_in_leaf {500,2000} × lr {0.02,0.05} ×
+λ2 {1,5}; selected INSIDE fold 1's train era only — internal temporal
+split train ≤ 2023-08-31 / val 2023-09-01→2023 end, early stopping
+(patience 100, max 3000) on val hr_binary log loss; the winning config
++ its best_iter are then FROZEN for all folds (per-fold rounds =
+best_iter scaled by train-row ratio, the production convention; fold
+tests are never touched during tuning). Calibration per final model:
+production's recipe — 5-fold temporal-block OOF within that model's
+train era, pooled isotonic + top-shrink auto-g (`build_top_shrink`).
+
+**Rolling-origin folds.** F1 train 2023-05-03→2023 end, test 2024;
+F2 train ≤2024, test 2025; F3 train ≤2025, test 2026-03→2026-07-31.
+
+**Baselines per fold, per cutoff** (evaluated on the IDENTICAL test
+rows as the hybrid):
+(i) calibrated-market — isotonic fit per cutoff on the fold's
+train-era (consensus → hr_binary), applied to test consensus (the
+fair de-shaded market);
+(ii) independent production-config model — production hyperparameters
++ 502 features, retrained on ALL slate rows in the fold's train
+window (2023-05-03 → fold boundary; market-blind so no join required
+— same era, more rows is the honest market-blind reference), rounds
+scaled from the production reference, calibrated with the production
+recipe on its own train era. Era note recorded: this baseline is
+deliberately era-matched to the hybrid, hence weaker than the real
+production artifact (which trains from 2016); the market scorecard
+(2026-08-01) already benchmarks real production vs the market.
+
+**Metrics.** Per fold × cutoff: log loss, Brier, AUC, top-decile ECE
+for hybrid and both baselines; day-block bootstrap (2,000 resamples,
+seed 42) 95% CIs on per-fold Δ log loss and Δ Brier (hybrid −
+baseline); pooled-across-folds day-block CI on Δ log loss per cutoff
+per baseline (the gate estimator). All to
+`data/reports/hybrid_eval.md`.
+
+**Deployment gate (mechanical, verbatim):** the hybrid must beat BOTH
+baselines on log loss in ≥2 of 3 folds at each cutoff, with the
+pooled-across-folds day-block CI excluding zero against each baseline
+(at each cutoff). If the gate fails: report, stop, no deployment.
+
+**Deployment (only if gate passes; shadow + display only).** Serving
+hybrid trained on all qualifying rows through 2026-07-31 with the
+frozen config; persisted to `data/models/hybrid/` (model + calibrator
++ feature list + config hash + data-end + snapshot rules). Predict CLI
+emits `p_hybrid` from the latest stored snapshot matching the run
+(morning runs → morning-class snapshot, later runs → latest), NaN +
+"—" where no snapshot joins. New Board 5 "MAX ACCURACY
+(MARKET-HYBRID)": top 25 by p_hybrid, coverage line in the header,
+labeled as inheriting market opinion. Exclusions enforced in code:
+p_hybrid never appears in, or influences, the market-edge tables, the
+drift grading, or the sleeper/radar logic — those measure the
+independent model by definition. Player card shows p_hybrid.
+
+**Postmortem + CI hygiene.** p_hybrid graded like every other column;
+Board 5 added to per-board grading; global display rule: any
+cumulative delta CI prints "insufficient days (<10)" instead of a
+verdict until ≥10 graded days back it, applied retroactively to the
+p_candidate line. Verification recorded now, before the change: the
+spec's premise "postmortem auto-detects p_ columns" is FALSE — grading
+uses the hard-coded tuple `MODEL_COLS = (p_hr, p_candidate, p_prev,
+p_track2)` (postmortem.py:82); p_hybrid will be added explicitly.
