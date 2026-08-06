@@ -2212,3 +2212,55 @@ Player card shows both ranks + E[HR]. Verified end-to-end on
   now measurably BEHIND production live (early, but the CI excludes
   zero); afternoon-cutoff top bin overshoot visible (pred 0.220 obs
   0.000 on n=27) — small-n noise to watch, not act on.
+
+### Stage 6 — negative-control battery (2026-08-05 22:55)
+
+New `tests/test_negative_controls.py`, 4 tests:
+
+- **(a) +7-day-shifted weather**: first design (join to the same
+  venue's game 7 days later) had only 16% coverage — the weekly
+  schedule rhythm means the team is usually on the road 7 days out —
+  and was rejected as inadequate, values recorded. Redesign runs the
+  PRODUCTION weather join (`game_weather`, hourly archive,
+  nearest-hour) at first pitch + 7 days: 100% coverage. Result: val
+  ll true 0.36032 vs shifted 0.36059 — **wrong-week weather hurts,
+  does not help: PASS** (assertion: shifted may not beat true by
+  > 0.0001).
+- **(b) random-noise feature**: first attempt under the loose canary
+  config (num_leaves 63, lr 0.1, no min_data_in_leaf) FAILED —
+  **noise ranked #15/492 by gain** (recorded; an unregularized fit
+  demonstrably launders noise into "importance"). The control now
+  fits the PRODUCTION config (num_leaves 31, min_data_in_leaf 1000,
+  lr 0.02, ff 0.65, bagging 0.7, λ2 1.0 — the regularization whose
+  effectiveness is exactly the claim under test): noise ranks
+  **189/492** by gain — PASS (gate: outside top-100, unchanged).
+  Side lesson on the record: gain rankings from unregularized fits
+  should never be trusted for feature triage.
+- **(c) postmortem temporal hygiene**: a board archived after first
+  pitch is never selected for grading (day skips outright when no
+  pre-first-pitch board exists), and `market_drift` ignores any
+  snapshot label other than the declared reference+closing — extra
+  "post-board" snapshot rows leave results bit-identical and the
+  board frame unmutated. Both PASS.
+
+### Stage 7 — evaluation regime formalized (standing protocol)
+
+Recorded here and in README ("Evaluation regime"): **the 2024–2025
+frozen test is RETIRED as arbiter** — touched once per phase through
+Phase 4 and consumed as training data by Track 2; its recorded numbers
+stand as historical record only, and no future decision may cite a new
+pass over it. Future feature/model candidates are judged by:
+
+1. **Validation-stage selection**: the mechanical 10-seed gate,
+   unchanged (≥ 0.0002 mean AND ≥ 2.5× paired SE, simplicity
+   tie-break within 0.0001).
+2. **Rolling-origin confirmation** (replaces the frozen-test pass):
+   train ≤ Y−1 → test year Y for Y in 2019–2025, candidate vs
+   reference on identical rows; report per-year Δ plus mean / median /
+   worst-year / years-won; deployment discussion requires winning the
+   mean and ≥ 4 of 7 years with no catastrophic worst year.
+3. **2026-forward prequential grading** via the postmortem arbiter:
+   daily grading of production + all shadows on data postdating every
+   training/selection decision, day-block bootstrap CIs on cumulative
+   paired deltas, promotion rules pre-registered before the clock
+   starts.
