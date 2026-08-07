@@ -9,7 +9,7 @@ import pytest
 
 from hrmodel.postmortem import (N_DECILES, _cumulative, _day_lines, _mean_ci,
                                 _wilson_ci, grade_board, market_drift,
-                                reconstruct_tables)
+                                parlay_of_day, reconstruct_tables)
 
 
 def _board(n: int = 40) -> pd.DataFrame:
@@ -183,6 +183,67 @@ def test_cis():
     xs = [1.0, 2.0, 3.0, 4.0]
     lo, hi = _mean_ci(xs)
     assert lo < 2.5 < hi
+
+
+def test_parlay_of_day():
+    """Phase 5D fun line: Board-5 top-3 by archived rank_hybrid, legs
+    graded did-he-homer-today, expected = product of the three p's."""
+    board = pd.DataFrame({
+        "batter_name": ["A", "B", "C", "D"],
+        "p_hybrid": [0.30, 0.25, 0.20, 0.15],
+        "rank_hybrid": [1, 2, 3, 4]})
+    id2name = {1: "A", 2: "B", 3: "C", 4: "D"}
+    p = parlay_of_day(board, {(100, 1): 1, (101, 3): 2}, id2name, "x.csv")
+    assert p["board"] == "x.csv"
+    assert [(l["name"], l["hit"]) for l in p["legs"]] == \
+        [("A", True), ("B", False), ("C", True)]
+    assert p["expected"] == pytest.approx(0.30 * 0.25 * 0.20, abs=1e-5)
+    assert p["hit"] is False
+    # all three legs hit -> parlay hits (multi-game HR counts aggregate)
+    p2 = parlay_of_day(board, {(1, 1): 1, (2, 2): 1, (1, 3): 1},
+                       id2name, "x.csv")
+    assert p2["hit"] is True
+    # boards without p_hybrid (pre-5B archives) or with < 3 scored rows
+    assert parlay_of_day(board.drop(columns=["p_hybrid", "rank_hybrid"]),
+                         {}, id2name, "x.csv") is None
+    thin = board.copy()
+    thin.loc[1:, "p_hybrid"] = np.nan
+    thin.loc[1:, "rank_hybrid"] = np.nan
+    assert parlay_of_day(thin, {}, id2name, "x.csv") is None
+    # missing rank_hybrid column falls back to the p_hybrid rank
+    p3 = parlay_of_day(board.drop(columns=["rank_hybrid"]),
+                       {(1, 1): 1}, id2name, "x.csv")
+    assert [l["name"] for l in p3["legs"]] == ["A", "B", "C"]
+    import json
+    json.dumps(p)   # persisted state must stay JSON-serializable
+
+
+def test_lines_render_vintage_and_parlay():
+    """Phase 5D lines render per-day and cumulatively, clearly labeled."""
+    day = {"date": "2026-08-06",
+           "boards": {"x.csv": {"archived_utc": "-", "n_matchups": 8}},
+           "first_pitch_utc": "-", "n_board": 10, "homerers": [],
+           "off_board": [], "main": {"hits": 0, "expected": 1.0,
+                                     "n_rows": 25},
+           "radar": {"hits": 0, "expected": 0.5, "n_rows": 5},
+           "deciles": {"observed": [0] * N_DECILES,
+                       "expected": [0.1] * N_DECILES},
+           "vintage": [{"game": "Sox@Yankees", "board": "x.csv",
+                        "age_min": 38.0},
+                       {"game": "Cubs@Brewers", "board": "x.csv",
+                        "age_min": 240.0}],
+           "parlay": {"board": "x.csv", "expected": 0.015, "hit": False,
+                      "legs": [{"name": "A", "p": 0.30, "hit": True},
+                               {"name": "B", "p": 0.25, "hit": False},
+                               {"name": "C", "p": 0.20, "hit": False}]}}
+    dl = "\n".join(_day_lines(day))
+    assert "vintage: board age at first pitch" in dl
+    assert "Sox@Yankees 38m" in dl
+    assert "NON-SCIENTIFIC" in dl and "parlay MISS" in dl \
+        and "A 0.300 HIT" in dl
+    cl = "\n".join(_cumulative([day]))
+    assert "vintage: median board age" in cl
+    assert "0/1 parlay(s) hit; legs 1/3" in cl
 
 
 def test_lines_tolerate_missing_drift():

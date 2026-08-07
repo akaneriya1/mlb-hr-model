@@ -3057,3 +3057,45 @@ stage.
   (the 08-05 boards carrying p_hybrid were archived after first
   pitches and are rightly not grading boards). Today's boards carry
   p_hybrid, so the first live parlay line lands at tomorrow's grading.
+
+### Stage D3 — end-to-end verification: COMPLETE (2026-08-06 20:30)
+
+- **Trigger-path unit tests** (`tests/test_watch.py`, 5 tests):
+  simulated lineup change (scratch + slot swap) and simulated
+  probable-pitcher change both fire the injected re-predict and render
+  a CHANGE REPORT (asserted contents: trigger lines, odds note, Δp_hr
+  move with old→new, new quarantine flag, non-pending-team moves
+  excluded from the Δ lists); in-progress games NEVER trigger — both
+  via steady-state churn on a Live game's feed and via a pending game
+  that went Live between polls with a changed feed; baseline poll
+  never predicts; the >= 10 min odds rate limit holds across
+  back-to-back triggers ("pull skipped" on the second); per-day
+  trigger log written. Plus 2 new postmortem tests: `parlay_of_day`
+  (leg grading incl. multi-game HR aggregation, expected = 3-leg
+  product, None on pre-5B boards / < 3 scored rows / rank fallback,
+  JSON-serializable) and vintage+parlay line rendering (day +
+  cumulative).
+- **Live watcher run** against tonight's real slate
+  (`watch --interval 120 --max-polls 3`, 20:23–20:28 ET): three
+  heartbeats — `11 games — 1 pending, 4 in-progress, 6 final` —
+  correct for the hour (six early games final, four evening games in
+  progress, the late West-coast game pending); baseline established on
+  poll 1, zero triggers (the pending game's lineup was already posted
+  at baseline — nothing material changed), clean stop at --max-polls,
+  heartbeats mirrored to `data/reports/watch_log/2026-08-06.log`. No
+  natural CHANGE REPORT occurred in the window, as allowed by the
+  verification plan (heartbeats with correct counts are the tonight
+  criterion; the report path is unit-covered).
+- **Postmortem run**: 3 graded days (08-03/04/05) all rendering the
+  new vintage line (cumulative median board age 174m over 38 graded
+  matchups, min 11m, max 746m); parlay line correctly absent
+  (no graded day's grading boards carry p_hybrid yet — first live
+  parlay lands at tomorrow's grading of today's boards).
+- **Battery: 74/74 PASS** (67 prior + 5 watch + 2 postmortem; exit 0,
+  74 dots, `--collect-only` confirms 74).
+
+**Phase 5D closed.** Pure operations throughout: production, all
+shadows, the hybrid artifact, every model artifact, and all stored
+evaluation reports untouched; the only data writes were the routine
+ingestion catch-up (statcast 08-05, schedule rebuild), the postmortem
+state/report, and the new watch log.
