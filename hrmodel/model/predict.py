@@ -181,6 +181,7 @@ def fetch_day(date: str) -> tuple[pd.DataFrame, pd.DataFrame]:
                 "official_date": g.get("officialDate"),
                 "game_datetime_utc": g.get("gameDate"),
                 "abstract_status": g.get("status", {}).get("abstractGameState"),
+                "status": g.get("status", {}).get("detailedState"),
                 "home_team_id": home["team"]["id"], "home_team": home["team"]["name"],
                 "away_team_id": away["team"]["id"], "away_team": away["team"]["name"],
                 "venue_id": g.get("venue", {}).get("id"),
@@ -188,7 +189,9 @@ def fetch_day(date: str) -> tuple[pd.DataFrame, pd.DataFrame]:
                 "doubleheader": g.get("doubleHeader"),
                 "game_number": g.get("gameNumber"),
                 "home_probable_id": (home.get("probablePitcher") or {}).get("id"),
+                "home_probable_name": (home.get("probablePitcher") or {}).get("fullName"),
                 "away_probable_id": (away.get("probablePitcher") or {}).get("id"),
+                "away_probable_name": (away.get("probablePitcher") or {}).get("fullName"),
                 "home_starter_id": None, "away_starter_id": None,
             })
             lu = g.get("lineups") or {}

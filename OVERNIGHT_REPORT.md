@@ -2977,3 +2977,52 @@ parity, C4 gate FAILED honestly at the seed stage and the phase
 stopped exactly where the pre-registration said it must. Production
 model, all shadows, the hybrid artifact, and the daily routine were
 untouched throughout.
+
+---
+
+## Phase 5D — event-driven rescoring + fun grading (2026-08-06, authorized)
+
+Scope restated before any work: pure operations — production, all
+shadows, the hybrid artifact, and every model stay UNTOUCHED. D1 watch
+daemon (poll schedule/lineups, re-score on material changes to pending
+games only), D2 postmortem additions (board-vintage line + non-scientific
+parlay line), D3 end-to-end verification. Foreground only; commit per
+stage.
+
+### Stage D1 — watch daemon: COMPLETE (2026-08-06 20:15)
+
+`python -m hrmodel watch [--interval 300]` (`hrmodel/watch.py`):
+
+- **Polling**: inside a run window (default 09:00–23:00 local,
+  configurable) the daemon re-fetches today's schedule + posted lineups
+  via the existing `predict.fetch_day` every interval. `fetch_day`
+  gained two additive fields (`status` = detailedState,
+  home/away `probable_name`) — column-additive, no consumer selects
+  positionally.
+- **Change detection is PENDING-GAMES-ONLY by construction**:
+  a game qualifies iff first pitch is still in the future and
+  abstract_status is not Live/Final; in-progress and final games are
+  excluded entirely (pinch-hitter/substitution churn is not a trigger).
+  Material triggers per pending game: lineup first posted, posted
+  lineup changed (scratch/swap/slot move, rendered as out/in/moved),
+  probable first announced / changed / withdrawn, game time changed,
+  postponement (checked before the pending gate so the status flip
+  itself cannot mask it). The first poll establishes a baseline and
+  never triggers.
+- **On trigger**: live odds snapshot via the collector's `live_today`
+  (rate-limited to >= 10 min between pulls regardless of trigger
+  count), in-process `predict_date` re-run (no --refresh; archive copy
+  lands as usual inside predict), then a compact CHANGE REPORT: what
+  triggered per affected game; Board 1/2/5 entrants/exits from the
+  archived rank columns (old vs new CSV joined on batter+team); the 5
+  largest |Δp_hr| and |Δp_hybrid| moves old→new over pending-game rows
+  only; new `market_quarantined` flags. Full predict board output is
+  redirected to the day's watch log so the terminal stays compact.
+- **Diagnosability**: heartbeat line every poll (n games,
+  pending/in-progress/final counts); everything (heartbeats, triggers,
+  reports, full predict output) appends to
+  `data/reports/watch_log/YYYY-MM-DD.log`; clean Ctrl-C summary;
+  `--max-polls N` for bounded runs (used by tonight's live
+  verification). A failed poll or failed re-predict logs and continues;
+  a dead odds API never blocks re-scoring.
+- No notifications beyond the terminal.

@@ -94,6 +94,29 @@ def retrain_production() -> None:
 
 
 @app.command()
+def watch(interval: int = typer.Option(300, "--interval",
+                                       help="poll interval in seconds"),
+          window_start: str = typer.Option("09:00", "--window-start",
+                                           help="run-window start, local"),
+          window_end: str = typer.Option("23:00", "--window-end",
+                                         help="run-window end, local"),
+          max_polls: int = typer.Option(0, "--max-polls",
+                                        help="stop after N polls "
+                                             "(0 = run all day)"),
+          date: str = typer.Option(None, "--date")) -> None:
+    """Event-driven rescoring daemon (Phase 5D): poll today's
+    schedule/lineups, and on material changes to PENDING games only
+    (lineup posted/changed, probable changed/announced, game time,
+    postponement) pull a live odds snapshot (>= 10 min apart), re-run
+    predict in-process, and print a compact CHANGE REPORT. Heartbeat
+    every poll; per-day log in data/reports/watch_log/."""
+    from hrmodel.watch import watch as _watch
+
+    _watch(interval=interval, window_start=window_start,
+           window_end=window_end, max_polls=max_polls, date=date)
+
+
+@app.command()
 def postmortem(date: str = typer.Option(None, "--date")) -> None:
     """Grade archived pre-first-pitch boards against actual HR outcomes
     (read-only report; cumulative tallies in data/reports/postmortem.md)."""
