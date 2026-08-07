@@ -3026,3 +3026,34 @@ stage.
   verification). A failed poll or failed re-predict logs and continues;
   a dead odds API never blocks re-scoring.
 - No notifications beyond the terminal.
+
+### Stage D2 — postmortem additions: COMPLETE (2026-08-06 20:14)
+
+- **(a) Board-vintage line per graded day**: for each graded matchup,
+  the age of the board it was graded against in minutes before first
+  pitch (doubleheader pairs = one matchup, sharing the earlier game's
+  board), listed per game with median/min/max, plus a cumulative pooled
+  line — the metric that shows what D1 buys. Stored per day in the
+  postmortem JSON (`vintage`).
+- **(b) "Parlay of the day"**, labeled (fun, NON-SCIENTIFIC) in every
+  rendering: Board-5 top-3 (archived rank_hybrid when present, else
+  p_hybrid rank) at the day's LATEST grading board (same choice as the
+  drift join — most complete lineups); each leg graded did-he-homer-
+  today over ALL the date's games; per-day line with per-leg HIT/miss
+  and E[all 3] = p1·p2·p3; cumulative record (parlays hit, legs hit,
+  Σ expected parlay products vs realized). Pure function
+  `parlay_of_day` (unit-testable); `None` on days whose grading boards
+  carry < 3 hybrid-scored rows.
+- **Schema migration per the established precedent** (keyed on the new
+  `vintage` field): the 3 stored days re-graded deterministically —
+  pre-existing fields reproduce identically, new fields additive; all
+  8 postmortem tests green unmodified.
+- Live readout: 2026-08-05 graded tonight after the routine ingestion
+  catch-up (statcast 08-05 + schedule rebuild — the morning --refresh
+  that had not run today); its vintage line median 125m (min 90m —
+  Angels@Orioles, max 275m); cumulative vintage median 174m over 38
+  graded matchups. **No parlay line yet, correctly**: every graded
+  day's grading boards predate the 2026-08-05 23:25 hybrid deployment
+  (the 08-05 boards carrying p_hybrid were archived after first
+  pitches and are rightly not grading boards). Today's boards carry
+  p_hybrid, so the first live parlay line lands at tomorrow's grading.

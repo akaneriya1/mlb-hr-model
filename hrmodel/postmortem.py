@@ -40,6 +40,12 @@ For each completed day where at least one game has such a board:
    (``collect-odds --for tomorrow``), the same open→close drift is
    reported alongside morning→close as an additional reference point.
 
+Phase 5D additions: a board-vintage line per graded day (each matchup's
+grading-board age in minutes before first pitch — what the watch daemon
+buys) and a clearly-labeled NON-SCIENTIFIC "Parlay of the day" line
+(Board-5 top-3 at the day's latest grading board, legs graded hit/miss,
+cumulative record and expected-vs-realized parlay rate).
+
 Cumulative running tallies across all graded days are maintained in
 ``data/reports/postmortem.md``; per-day grades persist in
 ``data/reports/postmortem.json`` (a day is graded once and never
@@ -263,6 +269,41 @@ def market_drift(board: pd.DataFrame, market: pd.DataFrame,
         "mean_signed_pp": round(float(np.mean(signed)), 3) if signed else None,
         "signed_pp": signed,
     }
+
+
+def parlay_of_day(board: pd.DataFrame, hr_counts: dict[tuple[int, int], int],
+                  id2name: dict[int, str], board_name: str) -> dict | None:
+    """"Parlay of the day" (Phase 5D) — fun line, clearly NON-SCIENTIFIC:
+    Board-5 top-3 (archived rank_hybrid when present, else p_hybrid rank)
+    on the given board; each leg graded on did-he-homer-today over ALL of
+    the date's games. None when the board carries < 3 hybrid-scored
+    rows."""
+    if "p_hybrid" not in board.columns:
+        return None
+    ph = pd.to_numeric(board["p_hybrid"], errors="coerce")
+    rk = (pd.to_numeric(board["rank_hybrid"], errors="coerce")
+          if "rank_hybrid" in board.columns
+          else pd.Series(np.nan, index=board.index))
+    if rk.notna().sum() < 3:
+        rk = ph.rank(ascending=False, method="first")
+    top3 = (board.assign(_r=rk, _p=ph)
+            .dropna(subset=["_r", "_p"]).nsmallest(3, "_r"))
+    if len(top3) < 3:
+        return None
+    hr_by_batter: dict[int, int] = {}
+    for (_gpk, bid), n in hr_counts.items():
+        hr_by_batter[bid] = hr_by_batter.get(bid, 0) + n
+    nm2id = {_norm_name(n): i for i, n in id2name.items()}
+    legs = []
+    for _, r in top3.iterrows():
+        bid = nm2id.get(_norm_name(r["batter_name"]))
+        legs.append({"name": str(r["batter_name"]),
+                     "p": round(float(r["_p"]), 4),
+                     "hit": bool(bid is not None
+                                 and hr_by_batter.get(bid, 0) > 0)})
+    return {"board": board_name, "legs": legs,
+            "expected": round(float(np.prod([l["p"] for l in legs])), 5),
+            "hit": all(l["hit"] for l in legs)}
 
 
 def _cutoff_bucket(mtime_utc: pd.Timestamp, slate_date: str) -> str:
@@ -681,6 +722,25 @@ def _grade_day(date: str, files: list[Path],
             day["rookie"] = rk
     day["homerers"].sort(key=lambda h: h["rank"])
 
+    # board vintage (Phase 5D): for each graded matchup, the age of the
+    # board it was graded against — minutes before first pitch (the
+    # metric that shows what the D1 watch daemon buys). Doubleheader
+    # pairs are one matchup (they share the earlier game's board).
+    def _nick(t) -> str:
+        return str(t).split()[-1]
+
+    label_of: dict[frozenset, str] = {}
+    for _, g in games.iterrows():
+        k = game2matchup[int(g["game_pk"])]
+        label_of.setdefault(k, f"{_nick(g['away_team'])}@"
+                               f"{_nick(g['home_team'])}")
+    vintage = [{"game": label_of[k], "board": bp.name,
+                "age_min": round((matchup_fp[k] - _mtime_utc(bp))
+                                 .total_seconds() / 60.0, 1)}
+               for k, bp in matchup_board.items() if bp is not None]
+    vintage.sort(key=lambda v: v["age_min"])
+    day["vintage"] = vintage
+
     # day-level top-K metrics over the union of graded scopes (each row
     # graded against its own game's outcome; scopes are team-disjoint)
     union = pd.concat(scope_frames, ignore_index=True)
@@ -717,7 +777,12 @@ def _grade_day(date: str, files: list[Path],
     # drift is measured against the LATEST board used for grading (most
     # complete lineups; p_model differs only marginally across same-day
     # boards)
-    drift_board = board_frames[max(per_board, key=_mtime_utc)]
+    latest_bp = max(per_board, key=_mtime_utc)
+    drift_board = board_frames[latest_bp]
+    # parlay at the day's LATEST grading board (most complete lineups —
+    # same choice as drift); legs graded against all the date's games
+    day["parlay"] = parlay_of_day(drift_board, hr_counts, id2name,
+                                  latest_bp.name)
     snap = _market_snapshots(date)
     day["drift"] = day["drift_open"] = None
     if snap is not None:
@@ -812,6 +877,24 @@ def _day_lines(day: dict) -> list[str]:
             f"  late-coverage: {lc['n_late']} of {lc['n_graded']} graded "
             f"homerer(s) absent from the day's earliest board "
             f"({lc['earliest_board']}) — what the second run buys")
+    vin = day.get("vintage")
+    if vin:
+        ages = [v["age_min"] for v in vin]
+        per = ", ".join(f"{v['game']} {v['age_min']:.0f}m" for v in vin)
+        lines.append(
+            f"  vintage: board age at first pitch — median "
+            f"{float(np.median(ages)):.0f}m, min {min(ages):.0f}m, max "
+            f"{max(ages):.0f}m over {len(ages)} matchup(s): {per}")
+    par = day.get("parlay")
+    if par:
+        legs = " | ".join(
+            f"{l['name']} {l['p']:.3f} {'HIT' if l['hit'] else 'miss'}"
+            for l in par["legs"])
+        lines.append(
+            f"  parlay : (fun, NON-SCIENTIFIC) Board-5 top-3 @ "
+            f"{par['board']}: {legs} → parlay "
+            f"{'HIT' if par['hit'] else 'MISS'} "
+            f"(E[all 3] {par['expected']:.4f})")
     drift = day.get("drift")
     if drift is None:
         lines.append("  market : no morning+closing snapshots for this date")
@@ -933,6 +1016,26 @@ def _cumulative(days: list[dict]) -> list[str]:
         lines.append(f"  late-coverage: {sum(l['n_late'] for l in lcs)} of "
                      f"{sum(l['n_graded'] for l in lcs)} graded homerers "
                      f"absent from their day's earliest board")
+    # Phase 5D cumulative lines: board vintage + the fun parlay record
+    vins = [v for d in days for v in (d.get("vintage") or [])]
+    if vins:
+        ages = [v["age_min"] for v in vins]
+        lines.append(
+            f"  vintage: median board age at first pitch "
+            f"{float(np.median(ages)):.0f}m (min {min(ages):.0f}m, max "
+            f"{max(ages):.0f}m) over {len(ages)} graded matchup(s) — "
+            f"the metric the watch daemon (Phase 5D) exists to shrink")
+    pars = [d["parlay"] for d in days if d.get("parlay")]
+    if pars:
+        n_hit = sum(1 for p in pars if p["hit"])
+        legs = [l for p in pars for l in p["legs"]]
+        leg_hits = sum(1 for l in legs if l["hit"])
+        exp = sum(p["expected"] for p in pars)
+        lines.append(
+            f"  parlay : (fun, NON-SCIENTIFIC) {n_hit}/{len(pars)} "
+            f"parlay(s) hit; legs {leg_hits}/{len(legs)}; expected "
+            f"parlays {exp:.3f} vs {n_hit} realized (Σ of per-day "
+            f"3-leg p-products)")
     pooled_am = _pooled_drift_lines(
         [d["drift"] for d in days if d.get("drift")], "market", "morning")
     lines += pooled_am if pooled_am else ["  market : no drift-graded rows yet"]
@@ -1150,7 +1253,10 @@ def _write_md(days: list[dict]) -> None:
              "archived rank_hybrid when present) is graded on days whose "
              "boards carry it. The late-coverage "
              "line counts graded homerers absent from the day's earliest "
-             "board._",
+             "board. Phase 5D adds a board-vintage line (age in minutes "
+             "before first pitch of each matchup's grading board) and a "
+             "clearly-labeled NON-SCIENTIFIC parlay-of-the-day line "
+             "(Board-5 top-3 at the day's latest grading board)._",
              "", "## Cumulative", "", "```"]
     lines += _cumulative(days) + ["```", ""]
     for d in sorted(days, key=lambda d: d["date"], reverse=True):
@@ -1171,8 +1277,10 @@ def run(date: str | None = None) -> None:
     # under the current schema — grading is deterministic and read-only,
     # so this only ADDS metrics; the same boards and outcomes produce the
     # same numbers for every pre-existing field
+    # (2026-08-06: "vintage" — Phase 5D board-vintage + parlay fields)
     stale = [d for d, day in state["days"].items()
-             if "boards" not in day or "board1" not in day]
+             if "boards" not in day or "board1" not in day
+             or "vintage" not in day]
     for d in stale:
         print(f"{d}: re-grading (stored grade predates the current "
               f"schema; deterministic re-grade, pre-existing fields "
