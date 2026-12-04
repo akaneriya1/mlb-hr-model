@@ -126,10 +126,27 @@ def postmortem(date: str = typer.Option(None, "--date")) -> None:
 
 
 @app.command()
-def evaluate() -> None:
-    from hrmodel.model.evaluate import evaluate as _evaluate
+def evaluate(legacy_stage9: bool = typer.Option(
+                 False, "--legacy-stage9",
+                 help="run the original Stage 9 report on the retired "
+                      "alpha=0.8 'best/' research model instead"),
+             n_boot: int = typer.Option(10_000, "--n-boot",
+                                        help="bootstrap resamples"),
+             no_figures: bool = typer.Option(False, "--no-figures")) -> None:
+    """Canonical 2024-25 holdout evaluation of the PRODUCTION configuration
+    (metrics vs four baselines and the morning/closing market, paired
+    date-block bootstrap vs the market, figures). Scores the production
+    configuration's out-of-time twin — the deployed artifact itself trains
+    on 2024-25, so it cannot be honestly evaluated on them. No training.
+    Writes docs/results/holdout_2024_25.{md,json} and docs/figures/."""
+    if legacy_stage9:
+        from hrmodel.model.evaluate import evaluate as _evaluate
 
-    _evaluate()
+        _evaluate()
+        return
+    from hrmodel.model.canonical_eval import run
+
+    run(n_boot=n_boot, figures=not no_figures)
 
 
 @app.command()
