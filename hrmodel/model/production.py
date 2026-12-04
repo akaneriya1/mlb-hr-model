@@ -8,10 +8,11 @@ independently preferred alpha=1.0, so the simpler label is the default.
 Procedure (``retrain-production`` CLI redoes this end to end)
 -------------------------------------------------------------
 1. Load every built slate season (2016 .. latest) — all completed games.
-2. Hyperparameters: ``ablation_alpha1/meta.json`` params, verbatim.
-   Boosting rounds: the ablation's early-stopped ``best_iter`` scaled
-   proportionally to the number of rows being fit (no holdout remains to
-   early-stop against).
+2. Hyperparameters, feature lists, boosting-round rule and calibration
+   settings: ``model/production_config.json`` (tracked; the ONLY config
+   source). Boosting rounds = the reference early-stopped ``best_iter``
+   scaled proportionally to the number of rows being fit (no holdout
+   remains to early-stop against).
 3. Calibration via 5-fold temporal-block cross-fitting: contiguous date
    blocks with ~equal row counts; for each fold, train on the other four
    and predict the held-out block; pool the out-of-fold predictions and
@@ -29,6 +30,7 @@ import hashlib
 import json
 import logging
 import pickle
+from pathlib import Path
 
 import lightgbm as lgb
 import numpy as np
@@ -41,7 +43,19 @@ from hrmodel.model.train import BASE_PARAMS, MODEL_DIR, feature_columns, load_sl
 
 log = logging.getLogger(__name__)
 
-N_FOLDS = 5
+# Single tracked source of truth for the production configuration
+# (hyperparameters, boosting-round rule, feature lists, calibration
+# settings). Before 2026-12 these were read from ablation_alpha1/meta.json
+# (overwritten by any `hrmodel train` run) and
+# research/phase4_track1_candidate/meta.json — both untracked artifacts.
+CONFIG_PATH = Path(__file__).with_name("production_config.json")
+
+
+def load_production_config() -> dict:
+    return json.loads(CONFIG_PATH.read_text())
+
+
+N_FOLDS = load_production_config()["calibration"]["n_folds"]
 
 
 def _temporal_fold_ids(df: pd.DataFrame, n_folds: int = N_FOLDS) -> np.ndarray:
@@ -105,24 +119,30 @@ def _preserve_prev() -> None:
 
 def retrain_production() -> dict:
     from hrmodel.build.phase4_track1 import FEATURE_COLS as T1_COLS
+    from hrmodel.model.calibration import G_GRID
 
-    abl_meta = json.loads((MODEL_DIR / "ablation_alpha1" / "meta.json").read_text())
-    params = abl_meta["params"]
+    pcfg = load_production_config()
+    params = pcfg["lightgbm"]["params"]
+    if pcfg["lightgbm"]["base_params"] != BASE_PARAMS:
+        raise RuntimeError("train.BASE_PARAMS drifted from production_config.json")
     # boosting-round reference: the Phase 4 candidate's early stop on the
     # promoted 502-feature configuration (phase4_final_eval), scaled to
     # the full row count — the same convention Stage 10 used with the
     # ablation's best_iter for the 491 configuration.
-    cand_meta_path = (config.MODELS_DIR / "research"
-                      / "phase4_track1_candidate" / "meta.json")
-    cand_meta = json.loads(cand_meta_path.read_text())
-    ref_iter, ref_rows = cand_meta["best_iter"], 283464
+    rounds_cfg = pcfg["boosting_rounds"]
+    assert rounds_cfg["rule"] == "rows_proportional"
+    ref_iter, ref_rows = rounds_cfg["ref_best_iter"], rounds_cfg["ref_rows"]
+    if [float(g) for g in G_GRID] != pcfg["calibration"]["g_grid"]:
+        raise RuntimeError("calibration.G_GRID drifted from production_config.json")
 
     df = load_slate().sort_values(["official_date", "game_pk"]).reset_index(drop=True)
     base_feats = feature_columns(df)
-    saved_feats = json.loads((MODEL_DIR / "ablation_alpha1" / "features.json").read_text())
-    if base_feats != saved_feats:
-        raise RuntimeError("slate feature columns differ from the tuned model's "
-                           "feature list — retune before promoting")
+    if base_feats != pcfg["features"]["base"]:
+        raise RuntimeError("slate feature columns differ from production_config.json "
+                           "features.base — retune before promoting")
+    if list(T1_COLS) != pcfg["features"]["track1"]:
+        raise RuntimeError("phase4_track1.FEATURE_COLS differ from "
+                           "production_config.json features.track1")
     df = _join_track1(df)
     feats = base_feats + T1_COLS
     y = df["hr_binary"].astype(float).to_numpy()

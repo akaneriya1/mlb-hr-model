@@ -185,6 +185,9 @@ def train(final: bool = False, quick: bool = False) -> dict:
     meta = calibrate_and_save(best, "best")
     ablation = min((r for r in results if r["alpha"] == 1.0),
                    key=lambda r: r["val_logloss"])
+    # NOTE: ablation_alpha1/ is a research artifact only. Production reads
+    # its configuration from model/production_config.json, so re-running
+    # `hrmodel train` can no longer change the production model.
     calibrate_and_save(ablation, "ablation_alpha1")
 
     # gain importance
