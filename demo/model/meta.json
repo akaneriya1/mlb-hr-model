@@ -1,0 +1,76 @@
+{
+ "alpha": 1.0,
+ "params": {
+  "num_leaves": 31,
+  "min_data_in_leaf": 1000,
+  "learning_rate": 0.02,
+  "feature_fraction": 0.65,
+  "bagging_fraction": 0.7,
+  "bagging_freq": 1,
+  "lambda_l2": 1.0
+ },
+ "num_rounds": 818,
+ "promoted_config": "base+T+G+P2 (Phase 4, 2026-08-05)",
+ "promotion_evidence": "data/reports/phase4_final_eval.md",
+ "scaled_from": {
+  "best_iter": 518,
+  "rows": 283464,
+  "source": "phase4_track1_candidate"
+ },
+ "n_rows": 447714,
+ "n_folds": 5,
+ "train_data_end": "2026-08-04",
+ "seasons": [
+  2016,
+  2017,
+  2018,
+  2019,
+  2020,
+  2021,
+  2022,
+  2023,
+  2024,
+  2025,
+  2026
+ ],
+ "oof_logloss": 0.3522948827364429,
+ "oof_auc": 0.6417367942294683,
+ "oof_ece": 0.002246978908105732,
+ "oof_ece_top_decile": 0.0032919300729043477,
+ "oof_ece_raw": 0.0023219784537253253,
+ "oof_ece_top_decile_raw": 0.0024711229560523684,
+ "ece_method": "leave-one-fold-out cross-fit calibrators",
+ "config_hash": "eaac47b0dcf8",
+ "trained_at": "2026-08-21T23:45:02.202367+00:00",
+ "calibration": "isotonic on pooled 5-fold temporal-block OOF predictions + top-end logit shrinkage (g re-tuned per retrain by pooled held-out top-decile ECE)",
+ "calibrator_update": {
+  "version": 2,
+  "procedure": "iso_top_shrink",
+  "g": 0.9,
+  "g_curve_pooled_eceT": {
+   "0.60": 0.010006503509907894,
+   "0.65": 0.008429730342845138,
+   "0.70": 0.006914061112298281,
+   "0.75": 0.0048810290976496196,
+   "0.80": 0.0033319698658524077,
+   "0.85": 0.001439883897577765,
+   "0.90": 0.00012459569310727114,
+   "0.95": 0.0017019053042672816,
+   "1.00": 0.003291929842685809
+  },
+  "thresh": 0.18977240256406114,
+  "z90": -1.4305640138780045,
+  "grid": [
+   0.6,
+   0.65,
+   0.7,
+   0.75,
+   0.8,
+   0.85,
+   0.9,
+   0.95,
+   1.0
+  ],
+  "evidence": "data/reports/phase2_final_eval.md"
+ }
+}
