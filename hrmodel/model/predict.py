@@ -1000,6 +1000,16 @@ def predict_date(date: str, refresh: bool = False,
     return out_path
 
 
+def require_predict_data() -> None:
+    """CLI-entry guard (fresh clone): predict needs the built feature store
+    and a model artifact. Not called by predict_date itself (watch/tests)."""
+    config.require_data(
+        "predict", config.INTERIM_DIR / "pa", config.FEATURES_DIR / "slate",
+        any_of=tuple(config.MODELS_DIR / "hr_model" / s / "model.txt"
+                     for s in ("production", "live", "best")),
+        hint="Rebuild with ingest -> build -> retrain-production first.")
+
+
 @app.command()
 def main(
     date: str = typer.Option(None, "--date", help="YYYY-MM-DD (default today)"),
@@ -1018,6 +1028,7 @@ def main(
         help="main-board blend weight: score = logit(p_model) + λ·lift"),
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    require_predict_data()
     predict_date(date or dt.date.today().isoformat(), refresh=refresh,
                  model_subdir=model_subdir, min_prob=min_prob, player=player,
                  radar_baseline_pctile=radar_baseline_pctile,

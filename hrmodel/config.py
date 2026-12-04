@@ -138,3 +138,31 @@ BAT_TRACKING_START = "2023-07-14"
 
 # Model artifacts
 RANDOM_SEED = 42
+
+
+# ---------------------------------------------------------------------------
+# Fresh-clone guard: data/ is not distributed with the repository
+# ---------------------------------------------------------------------------
+def _populated(p: Path) -> bool:
+    return p.is_file() or (p.is_dir() and any(p.iterdir()))
+
+
+def require_data(command: str, *paths: Path, any_of: tuple[Path, ...] = (),
+                 hint: str = "") -> None:
+    """Exit with a clear message (no traceback) if a CLI command's inputs
+    are absent — e.g. on a fresh clone, where data/ does not exist."""
+    def rel(p: Path) -> str:
+        return str(p.relative_to(PROJECT_ROOT))
+
+    missing = [rel(p) for p in paths if not _populated(p)]
+    if any_of and not any(_populated(p) for p in any_of):
+        missing.append(" or ".join(rel(p) for p in any_of))
+    if not missing:
+        return
+    lines = [f"`hrmodel {command}` requires data/ (not included in the "
+             "repository). Missing:"]
+    lines += [f"  - {m}" for m in missing]
+    if hint:
+        lines.append(hint)
+    lines.append("See README 'Data not included' for the rebuild sequence.")
+    raise SystemExit("\n".join(lines))

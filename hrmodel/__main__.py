@@ -31,8 +31,11 @@ def ingest(update: bool = typer.Option(False, "--update")) -> None:
 @app.command()
 def build(force: bool = typer.Option(False, "--force")) -> None:
     """PA table -> xHR -> slate (feature store built inside slate)."""
+    from hrmodel import config
     from hrmodel.build import pa, slate, xhr
 
+    config.require_data("build", config.STATCAST_DIR, config.SCHEDULE_DIR,
+                        hint="Run `python -m hrmodel ingest` first (~6-8 h, resumable), then `build`.")
     pa.build(force=force)
     xhr.build(force=force)
     slate.build(force=force)
@@ -41,8 +44,12 @@ def build(force: bool = typer.Option(False, "--force")) -> None:
 @app.command()
 def train(final: bool = typer.Option(False, "--final"),
           quick: bool = typer.Option(False, "--quick")) -> None:
+    """Research search on the classic split (train<=2022, val 2023) -> best/,
+    ablation_alpha1/. Does NOT affect production (see production_config.json)."""
+    from hrmodel import config
     from hrmodel.model.train import train as _train
 
+    config.require_data("train", config.FEATURES_DIR / "slate", hint="Run `python -m hrmodel ingest` then `python -m hrmodel build` first.")
     _train(final=final, quick=quick)
 
 
@@ -64,8 +71,11 @@ def collect_odds(date: str = typer.Option(None, "--date"),
 def rebuild_zones() -> None:
     """Rebuild the monthly zone/arsenal surfaces (multi-hour; decoupled
     from the daily predict --refresh path, 2026-08-02 ops fix)."""
+    from hrmodel import config
     from hrmodel.build import zonefit
 
+    config.require_data("rebuild-zones", config.INTERIM_DIR / "pa",
+                        config.STATCAST_DIR, hint="Run `python -m hrmodel ingest` then `python -m hrmodel build` first.")
     zonefit.build_cell_tables(force=True)
     zonefit.batter_class_events(force=True)
 
@@ -84,7 +94,11 @@ def retrain_production() -> None:
     from hrmodel.ingest import drag as drag_mod
     from hrmodel.ingest import transactions as tx_mod
     from hrmodel.model.production import retrain_production as _retrain
+    from hrmodel import config
 
+    config.require_data("retrain-production", config.STATCAST_DIR,
+                        config.INTERIM_DIR / "pa", config.FEATURES_DIR / "slate",
+                        hint="Run `python -m hrmodel ingest` then `python -m hrmodel build` first.")
     zonefit.build_cell_tables(force=True)
     zonefit.batter_class_events(force=True)
     tx_mod.build_season(_dt.date.today().year, force=True)
@@ -144,9 +158,12 @@ def evaluate(legacy_stage9: bool = typer.Option(
 
         _evaluate()
         return
-    from hrmodel.model.canonical_eval import run
+    from hrmodel.model.canonical_eval import DataNotAvailable, run
 
-    run(n_boot=n_boot, figures=not no_figures)
+    try:
+        run(n_boot=n_boot, figures=not no_figures)
+    except DataNotAvailable as e:
+        raise SystemExit(str(e)) from None
 
 
 @app.command()
@@ -166,8 +183,9 @@ def predict(date: str = typer.Option(None, "--date"),
             ) -> None:
     import datetime as dt
 
-    from hrmodel.model.predict import predict_date
+    from hrmodel.model.predict import predict_date, require_predict_data
 
+    require_predict_data()
     predict_date(date or dt.date.today().isoformat(), refresh=refresh,
                  min_prob=min_prob, player=player,
                  radar_baseline_pctile=radar_baseline_pctile,
