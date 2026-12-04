@@ -55,6 +55,7 @@ from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import log_loss, roc_auc_score
 
 from hrmodel import config
+from hrmodel import metrics as M
 from hrmodel.model.calibration import build_top_shrink
 from hrmodel.model.hybrid_data import MQ_COLS, OUT_PATH as DATASET_PATH
 from hrmodel.model.production import _ece_report, _temporal_fold_ids
@@ -209,38 +210,25 @@ def indep_ref_iter(slate23: pd.DataFrame, prod_feats: list[str],
 # Metrics
 # ---------------------------------------------------------------------------
 def _metrics(y: np.ndarray, p: np.ndarray) -> dict:
-    pc = np.clip(p, 1e-6, 1 - 1e-6)
-    ece, ece_top = _ece_report(y, pc)
+    pc = M.clip_probs(p)
+    _, ece_top = M.ece_report(y, pc)
     return {"logloss": float(log_loss(y, pc)),
             "brier": float(np.mean((pc - y) ** 2)),
             "auc": float(roc_auc_score(y, pc)),
             "ece_top_decile": float(ece_top)}
 
 
-def _day_sums(dates: np.ndarray, ll_a: np.ndarray,
-              ll_b: np.ndarray) -> pd.DataFrame:
-    """Per-day paired sums of (ll_a - ll_b) and row counts."""
-    return (pd.DataFrame({"date": dates, "d": ll_a - ll_b, "n": 1.0})
-            .groupby("date").sum().reset_index())
+_day_sums = M.day_sums
 
 
 def _boot_ci(day_sums: pd.DataFrame,
              n_boot: int = N_BOOT) -> tuple[float, float, float]:
-    d = day_sums["d"].to_numpy(float)
-    n = day_sums["n"].to_numpy(float)
-    est = float(d.sum() / n.sum())
-    if len(d) < 2:
-        return est, float("nan"), float("nan")
-    rng = np.random.default_rng(config.RANDOM_SEED)
-    idx = rng.integers(0, len(d), size=(n_boot, len(d)))
-    stats = d[idx].sum(axis=1) / np.maximum(n[idx].sum(axis=1), 1e-9)
-    return est, float(np.quantile(stats, 0.025)), \
-        float(np.quantile(stats, 0.975))
+    return M.day_block_ratio_ci(day_sums["d"].to_numpy(float),
+                                day_sums["n"].to_numpy(float),
+                                n_boot=n_boot, seed=config.RANDOM_SEED)
 
 
-def _row_ll(y: np.ndarray, p: np.ndarray) -> np.ndarray:
-    pc = np.clip(p, 1e-6, 1 - 1e-6)
-    return -(y * np.log(pc) + (1 - y) * np.log(1 - pc))
+_row_ll = M.row_log_loss
 
 
 # ---------------------------------------------------------------------------

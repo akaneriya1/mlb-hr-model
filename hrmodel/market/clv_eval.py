@@ -42,6 +42,7 @@ import typer
 from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
 
 from hrmodel import config
+from hrmodel import metrics as M
 from hrmodel.market.devig import OUT_PATH as IMPLIED_PATH
 from hrmodel.model.train import load_model, load_slate
 
@@ -51,16 +52,10 @@ app = typer.Typer(add_completion=False)
 REPORT = config.REPORTS_DIR / "market_report.md"
 
 
-def _logit(p: np.ndarray) -> np.ndarray:
-    p = np.clip(p, 0.005, 0.6)
-    return np.log(p / (1 - p))
+_logit = M.market_logit
 
 
-def _metrics(y, p) -> dict:
-    p = np.clip(np.asarray(p, float), 1e-6, 1 - 1e-6)
-    return {"log_loss": float(log_loss(y, p)),
-            "brier": float(brier_score_loss(y, p)),
-            "auc": float(roc_auc_score(y, p))}
+_metrics = M.basic_metrics
 
 
 def _payout(price: float) -> float:
@@ -71,13 +66,7 @@ def _payout(price: float) -> float:
 def _boot_ci(values: np.ndarray, n_boot: int = 2000,
              seed: int = config.RANDOM_SEED) -> tuple[float, float]:
     """Bootstrap 95% CI of the mean (resample rows with replacement)."""
-    v = np.asarray(values, float)
-    v = v[~np.isnan(v)]
-    if len(v) == 0:
-        return (np.nan, np.nan)
-    rng = np.random.RandomState(seed)
-    means = rng.choice(v, size=(n_boot, len(v)), replace=True).mean(axis=1)
-    return (float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5)))
+    return M.row_bootstrap_mean_ci(values, n_boot=n_boot, seed=seed)
 
 
 def _fmt_ci(lo: float, hi: float) -> str:

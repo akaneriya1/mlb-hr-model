@@ -35,6 +35,7 @@ import typer
 from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
 
 from hrmodel import config
+from hrmodel import metrics as M
 from hrmodel.model.train import MODEL_DIR, feature_columns, load_model, load_slate
 
 log = logging.getLogger(__name__)
@@ -43,22 +44,10 @@ app = typer.Typer(add_completion=False)
 REPORT_DIR = config.REPORTS_DIR
 
 
-def _metrics(y: np.ndarray, p: np.ndarray) -> dict:
-    p = np.clip(p, 1e-6, 1 - 1e-6)
-    return {
-        "log_loss": float(log_loss(y, p)),
-        "brier": float(brier_score_loss(y, p)),
-        "auc": float(roc_auc_score(y, p)),
-    }
+_metrics = M.basic_metrics
 
 
-def ece(y: np.ndarray, p: np.ndarray, bins: int = 10) -> float:
-    """Expected calibration error over quantile bins."""
-    q = pd.qcut(p, bins, duplicates="drop")
-    df = pd.DataFrame({"y": y, "p": p, "bin": q})
-    g = df.groupby("bin", observed=True).agg(conf=("p", "mean"), acc=("y", "mean"),
-                                             n=("y", "size"))
-    return float((g["n"] / len(df) * (g["conf"] - g["acc"]).abs()).sum())
+ece = M.ece
 
 
 def reliability_plot(y: np.ndarray, p: np.ndarray, path: Path, title: str) -> None:
@@ -108,17 +97,7 @@ def baselines(tr_va: pd.DataFrame, te: pd.DataFrame) -> dict[str, np.ndarray]:
     return out
 
 
-def topk_daily(te: pd.DataFrame, pred_col: str, ks=(5, 10, 20)) -> dict:
-    res = {}
-    grouped = te.groupby("official_date")
-    for k in ks:
-        hits, total = 0, 0
-        for _, g in grouped:
-            top = g.nlargest(k, pred_col)
-            hits += top["hr_binary"].sum()
-            total += len(top)
-        res[f"top{k}_hit_rate"] = hits / max(total, 1)
-    return res
+topk_daily = M.topk_daily
 
 
 def slices(te: pd.DataFrame, pred_col: str) -> pd.DataFrame:

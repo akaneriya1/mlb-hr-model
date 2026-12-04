@@ -39,6 +39,7 @@ from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import log_loss, roc_auc_score
 
 from hrmodel import config
+from hrmodel import metrics as M
 from hrmodel.model.train import BASE_PARAMS, MODEL_DIR, feature_columns, load_slate
 
 log = logging.getLogger(__name__)
@@ -69,14 +70,7 @@ def _temporal_fold_ids(df: pd.DataFrame, n_folds: int = N_FOLDS) -> np.ndarray:
     return dates.map(date_fold).to_numpy()
 
 
-def _ece_report(y: np.ndarray, p: np.ndarray, bins: int = 10) -> tuple[float, float]:
-    """(overall ECE over quantile bins, |conf - acc| in the top decile)."""
-    q = pd.qcut(p, bins, labels=False, duplicates="drop")
-    g = (pd.DataFrame({"y": y, "p": p, "bin": q})
-         .groupby("bin").agg(conf=("p", "mean"), acc=("y", "mean"), n=("y", "size")))
-    ece = float((g["n"] / len(y) * (g["conf"] - g["acc"]).abs()).sum())
-    top = g.loc[g.index.max()]
-    return ece, float(abs(top["conf"] - top["acc"]))
+_ece_report = M.ece_report
 
 
 def _join_track1(df: pd.DataFrame) -> pd.DataFrame:

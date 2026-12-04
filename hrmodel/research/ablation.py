@@ -45,6 +45,7 @@ import typer
 from sklearn.metrics import log_loss, roc_auc_score
 
 from hrmodel import config
+from hrmodel import metrics as M
 from hrmodel.research.embed import RANKS, embed_feats_path
 from hrmodel.research.extras import FEATURE_COLS as EXTRAS_COLS
 from hrmodel.research.extras import extras_path
@@ -111,9 +112,7 @@ def _val_market() -> pd.DataFrame:
     return close.drop_duplicates(["game_pk", "batter"])
 
 
-def _logit(p: np.ndarray) -> np.ndarray:
-    p = np.clip(p, 0.005, 0.6)
-    return np.log(p / (1 - p))
+_logit = M.market_logit
 
 
 def q5_overshoot(va: pd.DataFrame, pred: np.ndarray,

@@ -31,6 +31,7 @@ import pandas as pd
 import typer
 
 from hrmodel import config
+from hrmodel import metrics as M
 from hrmodel.build.slate import slate_path
 from hrmodel.market.clv_eval import divergence_table, simulate
 from hrmodel.market.devig import OUT_PATH as IMPLIED_PATH
@@ -59,15 +60,7 @@ def _load_slates(seasons) -> pd.DataFrame:
                       if slate_path(s).exists()], ignore_index=True)
 
 
-def _weighted_top_gap(p_sorted, y_sorted, w_sorted, frac):
-    """|weighted conf - weighted acc| over the top `frac` of weight,
-    rows pre-sorted by the bucketing score descending."""
-    cw = np.cumsum(w_sorted)
-    tot = cw[-1]
-    k = min(int(np.searchsorted(cw, frac * tot, side="right")) + 1, len(cw))
-    ww = w_sorted[:k]
-    return (float(np.dot(ww, p_sorted[:k]) / ww.sum()),
-            float(np.dot(ww, y_sorted[:k]) / ww.sum()))
+_weighted_top_gap = M.weighted_top_gap
 
 
 def evaluate(force: bool = False) -> dict:

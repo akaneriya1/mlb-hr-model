@@ -67,6 +67,7 @@ import numpy as np
 import pandas as pd
 
 from hrmodel import config
+from hrmodel import metrics as M
 
 log = logging.getLogger(__name__)
 
@@ -939,17 +940,9 @@ def _drift_day_line(drift: dict, label: str, ref: str) -> str:
 
 def _day_boot_ci(nums: list[float], dens: list[float],
                  n_boot: int = N_BOOT) -> tuple[float, float, float]:
-    """Ratio-of-sums estimate sum(nums)/sum(dens) with a day-block
-    bootstrap 95% CI (resample days with replacement, seed 42)."""
-    nums, dens = np.asarray(nums, float), np.asarray(dens, float)
-    est = float(nums.sum() / dens.sum())
-    if len(nums) < 2:
-        return est, float("nan"), float("nan")
-    rng = np.random.default_rng(42)
-    idx = rng.integers(0, len(nums), size=(n_boot, len(nums)))
-    stats = nums[idx].sum(axis=1) / np.maximum(dens[idx].sum(axis=1), 1e-9)
-    return est, float(np.quantile(stats, 0.025)), \
-        float(np.quantile(stats, 0.975))
+    """Ratio-of-sums estimate with a day-block bootstrap 95% CI
+    (canonical: hrmodel.metrics.day_block_ratio_ci, seed 42)."""
+    return M.day_block_ratio_ci(nums, dens, n_boot=n_boot, seed=42)
 
 
 def _cumulative(days: list[dict]) -> list[str]:

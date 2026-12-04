@@ -35,6 +35,7 @@ import pandas as pd
 import typer
 
 from hrmodel import config
+from hrmodel import metrics as M
 from hrmodel.research.embed import embed_feats_path
 from hrmodel.research.extras import extras_path
 from hrmodel.build.slate import slate_path
@@ -114,10 +115,7 @@ def candidate_predict(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return raw, iso.predict(raw)
 
 
-def top_decile_gap(y: np.ndarray, p: np.ndarray) -> float:
-    q = pd.qcut(p, 10, labels=False, duplicates="drop")
-    top = q == q.max()
-    return float(p[top].mean() - y[top].mean())
+top_decile_gap = M.top_decile_gap
 
 
 def evaluate(force: bool = False) -> dict:

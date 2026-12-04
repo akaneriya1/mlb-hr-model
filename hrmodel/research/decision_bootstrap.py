@@ -35,6 +35,7 @@ import pandas as pd
 import typer
 
 from hrmodel import config
+from hrmodel import metrics as M
 from hrmodel.research.ensemble import CAND_DIR
 from hrmodel.research.final_eval import candidate_predict, load_frame
 from hrmodel.model.train import MODEL_DIR, load_model
@@ -49,37 +50,10 @@ REPORTED_PROD_LL = 0.34729
 REPORTED_CAND_LL = 0.34718
 
 
-def weighted_auc(y: np.ndarray, order: np.ndarray, ranks: np.ndarray,
-                 w: np.ndarray) -> float:
-    """Weighted Mann-Whitney AUC given a fixed prediction ordering.
-
-    ``order``: argsort of predictions (ascending); ``ranks`` unused slot
-    kept for signature clarity. Ties are handled by averaging within
-    equal-prediction groups via precomputed group ids passed in
-    ``ranks`` (group id per sorted position).
-    """
-    ys = y[order]
-    ws = w[order]
-    gid = ranks  # group id per sorted position (ties share a group)
-    # weight of negatives strictly below each group + half of own group
-    wneg = ws * (1 - ys)
-    wpos = ws * ys
-    grp_neg = np.bincount(gid, weights=wneg)
-    grp_pos = np.bincount(gid, weights=wpos)
-    cum_neg_below = np.concatenate([[0.0], np.cumsum(grp_neg)[:-1]])
-    contrib = grp_pos * (cum_neg_below + 0.5 * grp_neg)
-    tot_pos = grp_pos.sum()
-    tot_neg = grp_neg.sum()
-    if tot_pos == 0 or tot_neg == 0:
-        return np.nan
-    return float(contrib.sum() / (tot_pos * tot_neg))
+weighted_auc = M.weighted_auc
 
 
-def _prep_auc(p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    order = np.argsort(p, kind="mergesort")
-    ps = p[order]
-    gid = np.concatenate([[0], np.cumsum(ps[1:] != ps[:-1])]).astype(np.int64)
-    return order, gid
+_prep_auc = M.prep_auc
 
 
 def run() -> dict:

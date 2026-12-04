@@ -36,6 +36,7 @@ import typer
 from sklearn.isotonic import IsotonicRegression
 
 from hrmodel import config
+from hrmodel import metrics as M
 
 log = logging.getLogger(__name__)
 app = typer.Typer(add_completion=False)
@@ -75,10 +76,7 @@ class TopShrinkCalibrator:
         return np.where(raw >= self.thresh, shrunk, cal)
 
 
-def _top_decile_ece(y: np.ndarray, p: np.ndarray) -> float:
-    q = pd.qcut(p, 10, labels=False, duplicates="drop")
-    top = q == q.max()
-    return float(abs(p[top].mean() - y[top].mean()))
+_top_decile_ece = M.top_decile_ece
 
 
 def tune_g_pooled(raw: np.ndarray, y: np.ndarray, fold: np.ndarray,
