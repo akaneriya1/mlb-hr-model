@@ -41,7 +41,7 @@ from hrmodel.build.phase4_track1 import (
 )
 from hrmodel.build.phase4_track2 import A3_COLS, W2_COLS, track2_path
 from hrmodel.build.slate import slate_path
-from hrmodel.model.ablation import (
+from hrmodel.research.ablation import (
     EARLY_STOP,
     MAX_ROUNDS,
     MODEL_DIR,

@@ -27,7 +27,7 @@ from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import log_loss, roc_auc_score
 
 from hrmodel import config
-from hrmodel.model.ablation import group_b_cols, load_research_frame
+from hrmodel.research.ablation import group_b_cols, load_research_frame
 
 log = logging.getLogger(__name__)
 app = typer.Typer(add_completion=False)

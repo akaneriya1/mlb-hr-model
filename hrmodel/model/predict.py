@@ -637,7 +637,7 @@ def predict_date(date: str, refresh: bool = False,
     # functions the builders use (train/serve parity). Best-effort:
     # production does not train on these yet; failures degrade to NaN.
     try:
-        from hrmodel.build.group_s import GROUP_S, compute_live
+        from hrmodel.research.group_s import GROUP_S, compute_live
         gs = compute_live(feats_df, date, games)
         feats_df = feats_df.merge(gs, on=["batter", "game_pk"],
                                   how="left", validate="one_to_one")
@@ -679,7 +679,7 @@ def predict_date(date: str, refresh: bool = False,
     # market edges; failures degrade to NaN without breaking the CLI.
     feats_df["p_candidate"] = np.nan
     try:
-        from hrmodel.model.final_eval import candidate_predict
+        from hrmodel.research.final_eval import candidate_predict
         _, p_shadow = candidate_predict(feats_df)
         feats_df["p_candidate"] = p_shadow
     except Exception as e:  # noqa: BLE001 - shadow is best-effort

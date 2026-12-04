@@ -65,7 +65,7 @@ def test_kmeans_artifact_boundary():
 
 
 def test_embed_season_artifacts_boundary():
-    from hrmodel.build.embed import EMBED_MODEL_DIR
+    from hrmodel.research.embed import EMBED_MODEL_DIR
 
     metas = sorted(EMBED_MODEL_DIR.glob("season=*.json"))
     if not metas:
@@ -104,7 +104,7 @@ def test_park_xhr_frozen_reproduces_future_scores():
     import duckdb
     import lightgbm as lgb
 
-    from hrmodel.build.park_xhr import FEATURES, MODEL_DIR, SCORES_PATH
+    from hrmodel.research.park_xhr import FEATURES, MODEL_DIR, SCORES_PATH
     from hrmodel.build.pa import pa_path
 
     season = config.TEST_SEASONS[0]
@@ -151,7 +151,7 @@ def test_park_xhr_frozen_reproduces_future_scores():
 # 2. Refit-and-compare one season from raw physics
 # ---------------------------------------------------------------------------
 def test_embed_refit_and_compare():
-    from hrmodel.build.embed import (
+    from hrmodel.research.embed import (
         CLUSTER_FEATURES,
         CLUSTERS_PATH,
         KMEANS_PATH,
@@ -160,7 +160,7 @@ def test_embed_refit_and_compare():
         embed_model_path,
         residual_matrices,
     )
-    from hrmodel.build.stuff import PITCH_PATH
+    from hrmodel.research.stuff import PITCH_PATH
 
     art_path = embed_model_path(REFIT_SEASON)
     if not (art_path.exists() and CLUSTERS_PATH.exists() and PITCH_PATH.exists()):
@@ -233,7 +233,7 @@ def test_embed_refit_and_compare():
 # 3. Thin batters carry zero vectors + flag in the side-tables
 # ---------------------------------------------------------------------------
 def test_thin_batters_zeroed():
-    from hrmodel.build.embed import SVD_RANK, embed_feats_path
+    from hrmodel.research.embed import SVD_RANK, embed_feats_path
 
     p = embed_feats_path(REFIT_SEASON)
     if not p.exists():
@@ -459,13 +459,13 @@ def _check_5c_side_metas(side_dir, first_test_year, first_season):
 
 
 def test_pa_count_side_table_boundaries():
-    from hrmodel.build.pa_count import (FIRST_SEASON, FIRST_TEST_YEAR,
+    from hrmodel.research.pa_count import (FIRST_SEASON, FIRST_TEST_YEAR,
                                         SIDE_DIR)
     _check_5c_side_metas(SIDE_DIR, FIRST_TEST_YEAR, FIRST_SEASON)
 
 
 def test_starter_bf_side_table_boundaries():
-    from hrmodel.build.starter_bf import (FIRST_SEASON, FIRST_TEST_YEAR,
+    from hrmodel.research.starter_bf import (FIRST_SEASON, FIRST_TEST_YEAR,
                                           SIDE_DIR)
     _check_5c_side_metas(SIDE_DIR, FIRST_TEST_YEAR, FIRST_SEASON)
 
@@ -482,12 +482,12 @@ def _check_5c_serving_meta(model_dir):
 
 
 def test_pa_count_serving_boundary():
-    from hrmodel.build.pa_count import MODEL_DIR
+    from hrmodel.research.pa_count import MODEL_DIR
     _check_5c_serving_meta(MODEL_DIR)
 
 
 def test_starter_bf_serving_boundary():
-    from hrmodel.build.starter_bf import MODEL_DIR
+    from hrmodel.research.starter_bf import MODEL_DIR
     _check_5c_serving_meta(MODEL_DIR)
 
 
@@ -495,7 +495,7 @@ def test_pa_count_refit_2019():
     """Refit-and-compare (deterministic training params): rebuild the
     season-2019 forward artifact from the recorded window and demand
     the stored class probabilities exactly."""
-    from hrmodel.build import pa_count as pc
+    from hrmodel.research import pa_count as pc
 
     side = pc.SIDE_DIR / "season=2019.parquet"
     meta_p = pc.SIDE_DIR / "season=2019.json"
@@ -524,7 +524,7 @@ def test_starter_bf_refit_2019():
     """Refit-and-compare for the survival model's season-2019 forward
     artifact: bucket probabilities on the starts table must reproduce
     exactly under the recorded config."""
-    from hrmodel.build import starter_bf as sb
+    from hrmodel.research import starter_bf as sb
 
     side = sb.SIDE_DIR / "season=2019_starts.parquet"
     meta_p = sb.SIDE_DIR / "season=2019.json"

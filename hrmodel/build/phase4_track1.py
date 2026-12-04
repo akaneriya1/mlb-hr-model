@@ -46,7 +46,7 @@ import pandas as pd
 import typer
 
 from hrmodel import config
-from hrmodel.build.phase2_features import birthdates
+from hrmodel.research.phase2_features import birthdates
 from hrmodel.build.slate import slate_path
 from hrmodel.ingest.parks import park_table
 from hrmodel.ingest.transactions import load_all as load_transactions

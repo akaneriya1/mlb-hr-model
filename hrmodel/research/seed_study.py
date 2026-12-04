@@ -25,7 +25,7 @@ import numpy as np
 import typer
 
 from hrmodel import config
-from hrmodel.model.ablation import (
+from hrmodel.research.ablation import (
     MODEL_DIR,
     _val_market,
     fit_rung,

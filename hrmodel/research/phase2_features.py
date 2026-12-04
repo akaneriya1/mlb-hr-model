@@ -41,8 +41,8 @@ from hrmodel import config
 from hrmodel.build import player_day as pdy
 from hrmodel.build.asof import StatDef, asof_window_features
 from hrmodel.build.pa import pa_path
-from hrmodel.build.park_xhr import MODEL_DIR as PARK_MODEL_DIR
-from hrmodel.build.park_xhr import SCORES_PATH as PARK_SCORES_PATH
+from hrmodel.research.park_xhr import MODEL_DIR as PARK_MODEL_DIR
+from hrmodel.research.park_xhr import SCORES_PATH as PARK_SCORES_PATH
 from hrmodel.build.slate import slate_path
 
 log = logging.getLogger(__name__)

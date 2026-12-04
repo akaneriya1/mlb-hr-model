@@ -34,11 +34,11 @@ from hrmodel import config
 from hrmodel.build.slate import slate_path
 from hrmodel.market.clv_eval import divergence_table, simulate
 from hrmodel.market.devig import OUT_PATH as IMPLIED_PATH
-from hrmodel.model.ablation import _logit as mkt_logit
-from hrmodel.model.ablation import q5_overshoot
+from hrmodel.research.ablation import _logit as mkt_logit
+from hrmodel.research.ablation import q5_overshoot
 from hrmodel.model.evaluate import _metrics, baselines, ece, slices, topk_daily
-from hrmodel.model.final_eval import top_decile_gap
-from hrmodel.model.phase2_study import SHIP_DIR, _shrink_top
+from hrmodel.research.final_eval import top_decile_gap
+from hrmodel.research.phase2_study import SHIP_DIR, _shrink_top
 from hrmodel.model.train import load_model
 
 log = logging.getLogger(__name__)

@@ -58,7 +58,7 @@ from hrmodel import config
 from hrmodel.build import player_day as pdy
 from hrmodel.build.asof import asof_day_window
 from hrmodel.build.slate import slate_path
-from hrmodel.build.stuff import PITCH_PATH, build_pitch_table
+from hrmodel.research.stuff import PITCH_PATH, build_pitch_table
 
 log = logging.getLogger(__name__)
 app = typer.Typer(add_completion=False)

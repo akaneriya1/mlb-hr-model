@@ -33,8 +33,8 @@ import numpy as np
 import pandas as pd
 
 from hrmodel import config
-from hrmodel.build import pa_count as pc
-from hrmodel.build import starter_bf as sb
+from hrmodel.research import pa_count as pc
+from hrmodel.research import starter_bf as sb
 
 log = logging.getLogger(__name__)
 

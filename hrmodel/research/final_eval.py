@@ -35,13 +35,13 @@ import pandas as pd
 import typer
 
 from hrmodel import config
-from hrmodel.build.embed import embed_feats_path
-from hrmodel.build.extras import extras_path
+from hrmodel.research.embed import embed_feats_path
+from hrmodel.research.extras import extras_path
 from hrmodel.build.slate import slate_path
-from hrmodel.build.stuff import stuff_feats_path
+from hrmodel.research.stuff import stuff_feats_path
 from hrmodel.market.clv_eval import divergence_table, simulate
 from hrmodel.market.devig import OUT_PATH as IMPLIED_PATH
-from hrmodel.model.ensemble import CAND_DIR, _logit
+from hrmodel.research.ensemble import CAND_DIR, _logit
 from hrmodel.model.evaluate import _metrics, baselines, ece, slices, topk_daily
 
 log = logging.getLogger(__name__)

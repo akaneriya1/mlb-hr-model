@@ -40,10 +40,10 @@ from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import log_loss, roc_auc_score
 
 from hrmodel import config
-from hrmodel.build.phase2_features import FEATURE_COLS as P_COLS
-from hrmodel.build.phase2_features import phase2_path
+from hrmodel.research.phase2_features import FEATURE_COLS as P_COLS
+from hrmodel.research.phase2_features import phase2_path
 from hrmodel.build.slate import slate_path
-from hrmodel.model.ablation import (
+from hrmodel.research.ablation import (
     EARLY_STOP,
     MAX_ROUNDS,
     MODEL_DIR,

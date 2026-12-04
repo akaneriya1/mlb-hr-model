@@ -45,11 +45,11 @@ import typer
 from sklearn.metrics import log_loss, roc_auc_score
 
 from hrmodel import config
-from hrmodel.build.embed import RANKS, embed_feats_path
-from hrmodel.build.extras import FEATURE_COLS as EXTRAS_COLS
-from hrmodel.build.extras import extras_path
+from hrmodel.research.embed import RANKS, embed_feats_path
+from hrmodel.research.extras import FEATURE_COLS as EXTRAS_COLS
+from hrmodel.research.extras import extras_path
 from hrmodel.build.slate import slate_path
-from hrmodel.build.stuff import stuff_feats_path
+from hrmodel.research.stuff import stuff_feats_path
 from hrmodel.model.production import _ece_report
 from hrmodel.model.train import BASE_PARAMS, MODEL_DIR
 

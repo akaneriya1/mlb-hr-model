@@ -39,14 +39,14 @@ from hrmodel.build.phase4_track1 import (
 )
 from hrmodel.build.phase4_track2 import track2_path
 from hrmodel.build.slate import slate_path
-from hrmodel.model.ablation import EARLY_STOP, MAX_ROUNDS, MODEL_DIR
-from hrmodel.model.ablation import _logit as mkt_logit
-from hrmodel.model.ablation import _val_market, q5_overshoot
-from hrmodel.model.decision_bootstrap import _prep_auc, weighted_auc
+from hrmodel.research.ablation import EARLY_STOP, MAX_ROUNDS, MODEL_DIR
+from hrmodel.research.ablation import _logit as mkt_logit
+from hrmodel.research.ablation import _val_market, q5_overshoot
+from hrmodel.research.decision_bootstrap import _prep_auc, weighted_auc
 from hrmodel.model.evaluate import _metrics, ece, topk_daily
-from hrmodel.model.final_eval import top_decile_gap
-from hrmodel.model.phase2_final_eval import _weighted_top_gap
-from hrmodel.model.phase2_study import (
+from hrmodel.research.final_eval import top_decile_gap
+from hrmodel.research.phase2_final_eval import _weighted_top_gap
+from hrmodel.research.phase2_study import (
     G_GRID,
     N_CAL_FOLDS,
     _fit_iso,

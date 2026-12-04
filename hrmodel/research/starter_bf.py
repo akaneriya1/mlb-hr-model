@@ -53,7 +53,7 @@ import pandas as pd
 import typer
 
 from hrmodel import config
-from hrmodel.build.pa_count import team_game_table, team_offense_for
+from hrmodel.research.pa_count import team_game_table, team_offense_for
 
 log = logging.getLogger(__name__)
 app = typer.Typer(add_completion=False)

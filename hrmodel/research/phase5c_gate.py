@@ -33,9 +33,9 @@ import typer
 from sklearn.metrics import log_loss, roc_auc_score
 
 from hrmodel import config
-from hrmodel.build.group_s import GROUP_S, side_table_frame
+from hrmodel.research.group_s import GROUP_S, side_table_frame
 from hrmodel.model.hybrid import _boot_ci, _day_sums, _row_ll
-from hrmodel.model.phase4_study import (EARLY_STOP, GAP_GATE, MAX_ROUNDS,
+from hrmodel.research.phase4_study import (EARLY_STOP, GAP_GATE, MAX_ROUNDS,
                                         SE_MULT, SEEDS, _ece_report)
 from hrmodel.model.train import BASE_PARAMS, MODEL_DIR, load_slate
 

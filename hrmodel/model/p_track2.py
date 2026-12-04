@@ -45,8 +45,8 @@ from hrmodel.build.phase4_track2 import (
     track2_path,
 )
 from hrmodel.build.slate import slate_path
-from hrmodel.model.ablation import EARLY_STOP, MAX_ROUNDS, MODEL_DIR
-from hrmodel.model.phase2_study import (
+from hrmodel.research.ablation import EARLY_STOP, MAX_ROUNDS, MODEL_DIR
+from hrmodel.research.phase2_study import (
     G_GRID,
     N_CAL_FOLDS,
     _fit_iso,

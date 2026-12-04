@@ -35,8 +35,8 @@ import pandas as pd
 import typer
 
 from hrmodel import config
-from hrmodel.model.ensemble import CAND_DIR
-from hrmodel.model.final_eval import candidate_predict, load_frame
+from hrmodel.research.ensemble import CAND_DIR
+from hrmodel.research.final_eval import candidate_predict, load_frame
 from hrmodel.model.train import MODEL_DIR, load_model
 
 log = logging.getLogger(__name__)
