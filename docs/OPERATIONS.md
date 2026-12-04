@@ -1,4 +1,9 @@
-# hrmodel — MLB daily home-run probability model
+# hrmodel — operations runbook
+
+_This was the project README until the 2026-12 portfolio restructure; the
+portfolio-facing overview is now [`../README.md`](../README.md). Module
+paths below refer to the core pipeline; rejected research modules live in
+`hrmodel/research/`._
 
 Predicts, for every batter starting in an MLB game on a given date, the
 probability that he hits at least one home run in that game. Raw pitch-level
@@ -97,7 +102,7 @@ uv run python -m hrmodel ingest       # ~6-8h wall clock (2.5s/day politeness)
 uv run python -m hrmodel build        # PA ~2min, xHR ~10min, slate ~15min
 uv run pytest                          # includes anti-leakage battery
 uv run python -m hrmodel train        # ~1-2h (40-config search + alpha grid)
-uv run python -m hrmodel evaluate     # writes data/reports/test_report.md
+uv run python -m hrmodel evaluate     # canonical holdout report -> docs/results/ (+ docs/figures/)
 uv run python -m hrmodel train --final   # live model (after test freeze)
 uv run python -m hrmodel predict --date 2026-07-30 --refresh
 ```
@@ -256,9 +261,14 @@ The weekly retrain reuses frozen hyperparameters. Once or twice a season
 most recent full-ish season: set `TRAIN_END_SEASON`/`VAL_SEASON` in
 `config.py` so validation is the most recent season, run
 `uv run python -m hrmodel train`, compare the new ablation-alpha=1.0 val log
-loss against the current production params refit on the same split, adopt
-the winner's params in `ablation_alpha1/` (that's where `retrain-production`
-reads them), restore the config splits, and run `retrain-production`.
+loss against the current production params refit on the same split, and,
+if the challenger wins, edit `hrmodel/model/production_config.json`
+deliberately (params, and the round reference if it changed) in its own
+commit. That tracked file is the ONLY configuration `retrain-production`
+reads; `hrmodel train` writing `ablation_alpha1/` no longer affects
+production. Restore the config splits and run `retrain-production`;
+`tests/test_production_config.py` then checks the new artifact against
+the file.
 
 ### If predictions look wrong
 
@@ -277,15 +287,18 @@ reads them), restore the config splits, and run `retrain-production`.
    recent; a `RuntimeError` about feature columns from `retrain-production`
    means the slate schema changed since tuning — re-tune before promoting.
 6. **Escalate:** `uv run pytest` (leakage + negative-control battery).
-   As a pipeline smoke check `uv run python -m hrmodel evaluate` still
-   scores the 2024-25 holdout — that is a plumbing check only; the
-   2024-25 set is retired as an arbiter (see "Evaluation regime") and
-   its numbers must not drive any modeling decision.
+   As a pipeline smoke check `uv run python -m hrmodel evaluate`
+   re-scores the production configuration's out-of-time twin on the
+   2024-25 holdout and asserts it reproduces the recorded numbers — a
+   plumbing check only; the 2024-25 set is retired as an arbiter (see
+   "Evaluation regime") and its numbers must not drive any modeling
+   decision. (`evaluate --legacy-stage9` runs the original Stage 9
+   report on the retired `best/` model.)
 
 ## Feature dictionary (generated from code)
 
 Run `uv run python -m hrmodel.build.feature_dict` to regenerate
-`data/reports/feature_dictionary.md` from the stat definitions. Naming:
+[`FEATURE_DICTIONARY.md`](FEATURE_DICTIONARY.md) from the stat definitions. Naming:
 
 | prefix | meaning |
 |---|---|

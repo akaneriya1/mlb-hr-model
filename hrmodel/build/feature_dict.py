@@ -66,7 +66,8 @@ def generate() -> str:
 
 
 def main() -> None:
-    out = config.REPORTS_DIR / "feature_dictionary.md"
+    # tracked so the README can link it (data/ is not distributed)
+    out = config.PROJECT_ROOT / "docs" / "FEATURE_DICTIONARY.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(generate())
     print(f"wrote {out}")
